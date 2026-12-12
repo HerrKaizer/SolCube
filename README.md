@@ -89,3 +89,7 @@ Earlier versions (before 5.7) relied on a separate helper app for this; SolCube 
 ### Source
 
 Kotlin and Java. The ADB pairing and connection use [libadb-android](https://github.com/MuntashirAkon/libadb-android) and Conscrypt; everything else is SolCube's own code. App code is in [`app/src/main/java/dev/suite`](app/src/main/java/dev/suite), and everything that runs as the shell user is in [`.../shell`](app/src/main/java/dev/suite/shell). Build with Gradle (`assembleDebug`). The release APK is debug-signed. Changes per version are in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+Copyright © 2026 HerrKaizer. All rights reserved. Official SolCube releases are free to download and use for personal, non-commercial use; copying, modifying, or redistributing the code or binaries requires permission. See [LICENSE](LICENSE).
