@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.animation.ValueAnimator
@@ -186,6 +189,9 @@ object Island {
 
     /** [still] keeps it out until hide() (for the editor). */
     /** [onTap]: the pill takes a tap (its window is then only as wide as the pill area) and stays out 6 s. */
+    /** adb-only promo override for how long each queued notice stays (ms, 0 = normal 1600). */
+    @Volatile var minShowOverride = 0L
+
     fun show(ctx: Context, text: String, ok: Boolean = true, still: Boolean = false, waited: Int = 0, onTap: (() -> Unit)? = null) {
         if (SetupActivity.isActive || PairingService.isRunning) return
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { show(ctx, text, ok, still, waited, onTap) }; return }
@@ -340,7 +346,7 @@ object Island {
         private var swap = 1f            // 0 → 1 while the text changes
         private var swapAnim: ValueAnimator? = null
         private var readableAt = 0L      // when the current text could first be read
-        private val minShow get() = 1600L
+        private val minShow get() = Island.minShowOverride.takeIf { it > 0 } ?: 1600L
         private val next = Runnable { swapNext() }
 
         // landscape multi-pill row: multiple concurrent pills arranged across the status bar
@@ -1035,6 +1041,15 @@ object NoticeHost {
                     val matched = trig.isNotEmpty() && Routines.trigger(ctx, trig)
                     "ok:${if (matched) "matched" else "none"}"
                 }
+                "emerg" -> {
+                    when (o.optString("action")) {
+                        "lock" -> EmergencyLock.activate(ctx)
+                        "fake_boot" -> EmergencyLock.triggerFakeBoot(ctx)
+                        "power_short" -> EmergencyLock.onPowerShort(ctx)
+                        "fp_touch" -> SolCubeHost.onLockFpTouch()
+                    }
+                    "ok"
+                }
                 else -> {
                     val text = o.optString("text")
                     val ok = o.optBoolean("ok", true)
@@ -1050,11 +1065,13 @@ object NoticeHost {
 
 /**
  * The shell side (routines engine, NFC session) asks for a notice:
- *   am broadcast -n dev.suite/.IslandReceiver --es text "Morning" [--ez ok false]
+ *   am broadcast -n dev.suite/.IslandReceiver --es text "Morning" [--ez ok false] [--ei min 600]
+ * (min: promo-only, how long each queued notice stays in ms; 0 = back to normal)
  * Only shell/system can send it (manifest permission).
  */
 class IslandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.hasExtra("min")) Island.minShowOverride = intent.getIntExtra("min", 0).toLong()
         val text = intent.getStringExtra("text") ?: intent.getStringExtra("title") ?: return
         Island.show(context, text, intent.getBooleanExtra("ok", true))
     }

@@ -1,21 +1,33 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.UserManager
 
 /**
  * Brings enabled sections back after a reboot or an update of SolCube itself.
- * After a reboot it also starts SolEngine: Wireless debugging on
- * (WRITE_SECURE_SETTINGS), connect to this phone's adbd with the saved pairing, launch the engine.
- * If Wi-Fi isn't up yet, SolCubeHost retries as soon as it connects. After an update the running
- * engine restarts itself from the new APK, so nothing is needed here.
+ * Direct-Boot aware: on LOCKED_BOOT_COMPLETED it immediately ensures Emergency Lock's overlay is
+ * up from Device-Protected Storage without touching Credential-Encrypted storage. Once the user
+ * unlocks (USER_UNLOCKED / BOOT_COMPLETED), it restores the rest of SolCube and starts SolEngine.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
+        val action = intent.action
+        try { EmergencyLock.syncOverlay(app) } catch (_: Throwable) {}
+
+        val unlocked = runCatching {
+            app.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+        }.getOrDefault(true)
+        if (!unlocked || action == Intent.ACTION_LOCKED_BOOT_COMPLETED) return
+
         try { SolCubeService.sync(app) } catch (_: Exception) {}
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED || !AdbEngine.isPaired(app)) return
+        val isBoot = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_USER_UNLOCKED
+        if (!isBoot || !AdbEngine.isPaired(app) || Shell.state() != Shell.State.NOT_RUNNING) return
         val pending = goAsync()
         Thread {
             try {

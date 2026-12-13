@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.app.Activity
@@ -116,6 +119,8 @@ class MainActivity : Activity() {
     private var dpVibSwitch: Switch? = null
     private var refreshHapticsUi: (() -> Unit)? = null
     private var syncingVibUi = false
+    private var fpNotifSwitch: Switch? = null
+    private var syncingFpNotif = false
     private val lockedCards = mutableListOf<Pair<View, View>>()
     private var setupLaunched = false
     private var engineStarting = false
@@ -220,6 +225,7 @@ class MainActivity : Activity() {
         }
         poll()
         checkUpdates()
+        showPendingDpDialogIfNeeded()
         val pUi = Components.prefs(this)
         if (!pUi.getBoolean("asked_notif_perm", false) &&
             (Shell.state() == Shell.State.READY || SetupPrefs.skippedBasic(this)) &&
@@ -234,6 +240,15 @@ class MainActivity : Activity() {
         // volume buttons / other apps change the media volume: keep the fine volume control in step
         runCatching { registerReceiver(volReceiver, android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_EXPORTED) }
         syncVolume()
+        fpNotifSwitch?.let { sw ->
+            if (sw.isEnabled) {
+                val live = Components.notifOverFpEnabled(this)
+                if (sw.isChecked != live) {
+                    syncingFpNotif = true
+                    try { sw.isChecked = live } finally { syncingFpNotif = false }
+                }
+            }
+        }
     }
 
     private val volReceiver = object : android.content.BroadcastReceiver() {
@@ -1031,8 +1046,22 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun buildStatusBarCard(inner: Boolean): LinearLayout {
-        val sbCard = (if (inner) innerCard() else card()).apply {
+    private fun buildLockScreenCard(inner: Boolean): LinearLayout {
+        val lockCard = (if (inner) innerCard() else card()).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        lockCard.addView(
+            label(I18n.t("Lock screen (section)", "Lock screen"), if (inner) 15.5f else 17f, p.fg, bold = true, localize = false),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
+        )
+        lockCard.addView(
+            View(this).apply { setBackgroundColor(p.stroke) },
+            LinearLayout.LayoutParams(MATCH_PARENT, 1.dp).apply { topMargin = 12.dp; bottomMargin = 12.dp },
+        )
+
+        val sbRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
         }
@@ -1043,10 +1072,10 @@ class MainActivity : Activity() {
             clipToPadding = false
         }
         sbHeader.addView(
-            label("Lock screen status bar", if (inner) 15.5f else 17f, p.fg, bold = true),
+            label("Hide status bar", 15f, p.fg, bold = true),
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = 12.dp },
         )
-        val sw = Switch(this).apply {
+        val sbSw = Switch(this).apply {
             isChecked = Components.enabled(this@MainActivity, Components.KEY_SB_LOCK)
             styleSwitch(this)
             setOnCheckedChangeListener { _, checked ->
@@ -1057,14 +1086,580 @@ class MainActivity : Activity() {
                 }
             }
         }
-        sbHeader.addView(sw)
-        sbCard.addView(sbHeader)
-        sbCard.addView(
+        sbHeader.addView(sbSw)
+        sbRow.addView(sbHeader)
+        sbRow.addView(
             label("Hides the operator and status icons on the lock screen.", 12.5f, p.sub),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 4.dp },
         )
-        sbCard.setOnClickListener { sw.toggle() }
-        return sbCard
+        sbRow.setOnClickListener { sbSw.toggle() }
+        lockCard.addView(sbRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        lockCard.addView(
+            View(this).apply { setBackgroundColor(p.stroke) },
+            LinearLayout.LayoutParams(MATCH_PARENT, 1.dp).apply { topMargin = 12.dp; bottomMargin = 12.dp },
+        )
+
+        val fpRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val fpHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        fpHeader.addView(
+            label("Notifications over fingerprint", 15f, p.fg, bold = true),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = 12.dp },
+        )
+        val fpSw = Switch(this).apply {
+            isChecked = Components.notifOverFpEnabled(this@MainActivity)
+            styleSwitch(this)
+            setOnCheckedChangeListener { _, checked ->
+                if (syncingFpNotif) return@setOnCheckedChangeListener
+                HapticPrefs.uiTick(this@MainActivity)
+                if (Shell.state() != Shell.State.READY) {
+                    syncingFpNotif = true
+                    try { isChecked = !checked } finally { syncingFpNotif = false }
+                    toast("Connect SolEngine to change this setting")
+                    return@setOnCheckedChangeListener
+                }
+                isEnabled = false
+                io.execute {
+                    val ok = Components.setNotifOverFp(this@MainActivity, checked)
+                    main.post {
+                        if (isFinishing || isDestroyed) return@post
+                        isEnabled = true
+                        if (ok) {
+                            toast("Restart your phone to apply")
+                        } else {
+                            syncingFpNotif = true
+                            try { isChecked = Components.notifOverFpEnabled(this@MainActivity) } finally { syncingFpNotif = false }
+                            toast("Couldn't change setting — check SolEngine")
+                        }
+                    }
+                }
+            }
+        }
+        fpNotifSwitch = fpSw
+        fpHeader.addView(fpSw)
+        fpRow.addView(fpHeader)
+        fpRow.addView(
+            label("Lets lock screen notifications sit at the bottom instead of above the fingerprint icon. Takes effect after a restart.", 12.5f, p.sub),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 4.dp },
+        )
+        fpRow.setOnClickListener { if (fpSw.isEnabled) fpSw.toggle() }
+        lockCard.addView(fpRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        lockCard.addView(
+            View(this).apply { setBackgroundColor(p.stroke) },
+            LinearLayout.LayoutParams(MATCH_PARENT, 1.dp).apply { topMargin = 12.dp; bottomMargin = 12.dp },
+        )
+
+        val faceRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val faceHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        faceHeader.addView(
+            label("Hide face unlock text", 15f, p.fg, bold = true),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = 12.dp },
+        )
+        val faceSw = Switch(this).apply {
+            isChecked = Components.enabled(this@MainActivity, Components.KEY_HIDE_FACE_TIPS)
+            styleSwitch(this)
+            setOnCheckedChangeListener { _, checked ->
+                HapticPrefs.uiTick(this@MainActivity)
+                Components.setLockFaceTipsHidden(this@MainActivity, checked)
+                if (checked && SolCubeA11y.instance == null && !SolCubeA11y.isEnabled(this@MainActivity) && Shell.state() != Shell.State.READY) {
+                    toast("Enable SolCube accessibility service to apply")
+                }
+            }
+        }
+        faceHeader.addView(faceSw)
+        faceRow.addView(faceHeader)
+        faceRow.addView(
+            label("Covers the \"No face detected\" text at the top of the lock screen with a black bar. Best for black wallpapers.", 12.5f, p.sub),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 4.dp },
+        )
+        faceRow.setOnClickListener { faceSw.toggle() }
+        lockCard.addView(faceRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        if (!EmergencyLock.isUnlocked(this)) return lockCard
+
+        lockCard.addView(
+            View(this).apply { setBackgroundColor(p.stroke) },
+            LinearLayout.LayoutParams(MATCH_PARENT, 1.dp).apply { topMargin = 12.dp; bottomMargin = 12.dp },
+        )
+
+        val emergWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val emergHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        emergHeader.addView(
+            label("Emergency lock", 15f, p.fg, bold = true),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = 12.dp },
+        )
+        val emergDetails = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            visibility = if (EmergencyLock.isEnabled(this@MainActivity)) View.VISIBLE else View.GONE
+        }
+        val emergSw = Switch(this).apply {
+            isChecked = EmergencyLock.isEnabled(this@MainActivity)
+            styleSwitch(this)
+            setOnCheckedChangeListener { _, checked ->
+                HapticPrefs.uiTick(this@MainActivity)
+                EmergencyLock.setEnabled(this@MainActivity, checked)
+                emergDetails.visibility = if (checked) View.VISIBLE else View.GONE
+                if (checked && Shell.state() != Shell.State.READY) {
+                    toast("Saved — key combo applies when SolEngine is connected")
+                }
+            }
+        }
+        emergHeader.addView(emergSw)
+        emergWrap.addView(emergHeader)
+        emergWrap.addView(
+            label("Hold Power + double-tap Volume Down to black out the screen; holding Power fakes a 3× vivo boot loop. Tap the 4 invisible screen corners in your secret order to lift.", 12.5f, p.sub),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 4.dp },
+        )
+        emergHeader.setOnClickListener { emergSw.toggle() }
+
+        // Duration chips
+        emergDetails.addView(
+            label("Lock duration", 12.5f, p.sub, bold = true),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 12.dp; bottomMargin = 6.dp },
+        )
+        val durRow = FlowRow(this, 8.dp, 8.dp)
+        val durOptions = listOf(15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h", 240 to "4h")
+        fun renderDurChips() {
+            durRow.removeAllViews()
+            val cur = EmergencyLock.durationMinutes(this@MainActivity)
+            durOptions.forEach { (mins, text) ->
+                durRow.addView(chip(text, cur == mins, localize = false) {
+                    HapticPrefs.uiTick(this@MainActivity)
+                    EmergencyLock.setDurationMinutes(this@MainActivity, mins)
+                    renderDurChips()
+                })
+            }
+        }
+        renderDurChips()
+        emergDetails.addView(durRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // Secret corner combo display + buttons
+        val comboText = label(
+            EmergencyLock.formatSequence(EmergencyLock.sequence(this@MainActivity)),
+            13.5f, p.fg, bold = true, localize = false,
+        )
+        emergDetails.addView(
+            label("Secret corner unlock combo", 12.5f, p.sub, bold = true),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 12.dp; bottomMargin = 4.dp },
+        )
+        emergDetails.addView(comboText, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val btnRow = FlowRow(this, 8.dp, 8.dp)
+        btnRow.addView(chip("Edit corner combo", selected = false) {
+            HapticPrefs.uiTick(this@MainActivity)
+            showCornerComboEditor {
+                comboText.text = EmergencyLock.formatSequence(EmergencyLock.sequence(this@MainActivity))
+            }
+        })
+        btnRow.addView(chip("Test lock now", selected = false) {
+            HapticPrefs.uiTick(this@MainActivity)
+            if (SolCubeA11y.instance == null) {
+                toast("Enable SolCube accessibility service first")
+            } else {
+                val seqStr = EmergencyLock.formatSequence(EmergencyLock.sequence(this@MainActivity))
+                SolCubeDialog.Builder(this@MainActivity)
+                    .setTitle("Test emergency lock?")
+                    .setMessage("Your screen will go black and lock for ${EmergencyLock.durationMinutes(this@MainActivity)} min.\n\nHold Power for a 3× fake vivo boot loop.\nTap corners to lift: $seqStr")
+                    .setPositiveButton("Lock now") { _, _ -> EmergencyLock.activate(this@MainActivity) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        })
+        emergDetails.addView(btnRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 10.dp })
+        emergWrap.addView(emergDetails, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        lockCard.addView(emergWrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        return lockCard
+    }
+
+    private fun showCornerComboEditor(onSaved: () -> Unit) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        box.addView(
+            label("Tap the 4 corners below in the exact order and count you want (at least 3 taps).", 12.5f, p.sub),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = 10.dp },
+        )
+
+        val seq = ArrayList<Int>(EmergencyLock.sequence(this))
+        val preview = label(EmergencyLock.formatSequence(seq), 14.5f, p.link, bold = true, localize = false).apply {
+            gravity = Gravity.CENTER
+            setPadding(8.dp, 8.dp, 8.dp, 8.dp)
+        }
+        box.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = 10.dp })
+
+        fun updatePreview() {
+            preview.text = if (seq.isEmpty()) "Tap corners to record…" else EmergencyLock.formatSequence(seq)
+        }
+
+        // Miniature phone pad with 4 tappable corners
+        val phoneFrame = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(p.chip)
+                cornerRadius = 22.dp.toFloat()
+                setStroke(1.5f.let { (it * resources.displayMetrics.density).toInt() }, p.stroke)
+            }
+        }
+        val cornerSpecs = listOf(
+            Triple(EmergencyLock.CORNER_TL, "TL", Gravity.TOP or Gravity.START),
+            Triple(EmergencyLock.CORNER_TR, "TR", Gravity.TOP or Gravity.END),
+            Triple(EmergencyLock.CORNER_BL, "BL", Gravity.BOTTOM or Gravity.START),
+            Triple(EmergencyLock.CORNER_BR, "BR", Gravity.BOTTOM or Gravity.END),
+        )
+        cornerSpecs.forEach { (id, name, grav) ->
+            val btn = TextView(this).apply {
+                text = name
+                setTextColor(p.fg)
+                textSize = 14f
+                typeface = fontBold
+                gravity = Gravity.CENTER
+                background = ripple(
+                    GradientDrawable().apply {
+                        setColor(p.glass)
+                        cornerRadius = 16.dp.toFloat()
+                        setStroke(1.dp, p.stroke)
+                    },
+                    16.dp,
+                )
+                setOnClickListener {
+                    HapticPrefs.uiTick(this@MainActivity)
+                    if (seq.size >= 20) {
+                        toast("Max 20 taps")
+                    } else {
+                        seq.add(id)
+                        updatePreview()
+                    }
+                }
+            }
+            phoneFrame.addView(
+                btn,
+                FrameLayout.LayoutParams(68.dp, 68.dp, grav).apply {
+                    setMargins(12.dp, 12.dp, 12.dp, 12.dp)
+                },
+            )
+        }
+        phoneFrame.addView(
+            label("Phone\nscreen", 12f, p.sub, localize = false).apply { gravity = Gravity.CENTER },
+            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER),
+        )
+        box.addView(phoneFrame, LinearLayout.LayoutParams(200.dp, 280.dp).apply { bottomMargin = 10.dp })
+
+        val ctrlRow = FlowRow(this, 8.dp, 8.dp)
+        ctrlRow.addView(chip("Undo", selected = false) {
+            if (seq.isNotEmpty()) { seq.removeAt(seq.lastIndex); updatePreview() }
+        })
+        ctrlRow.addView(chip("Clear", selected = false) {
+            seq.clear(); updatePreview()
+        })
+        box.addView(ctrlRow, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+
+        SolCubeDialog.Builder(this)
+            .setTitle("Secret corner combo")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                if (seq.size < 3) {
+                    toast("Use at least 3 corner taps")
+                } else {
+                    EmergencyLock.setSequence(this@MainActivity, seq)
+                    onSaved()
+                    toast("Saved: ${EmergencyLock.formatSequence(seq)}")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private var dpConfirmDialog: android.app.Dialog? = null
+    private var dpRefreshUi: (() -> Unit)? = null
+
+    private fun showPendingDpDialogIfNeeded() {
+        val pending = Components.pendingDpConfirm ?: return
+        if (dpConfirmDialog?.isShowing == true) return
+        val remInit = ((pending.expiresAt - System.currentTimeMillis() + 999L) / 1000L).coerceAtLeast(1L)
+        val msg = label(I18n.t("Keep %d dp? Reverting in %d s…").format(pending.targetDp, remInit), 14f, p.sub, localize = false)
+        var resolved = false
+        var tick: Runnable? = null
+        val d = SolCubeDialog.Builder(this)
+            .setTitle("Keep display scaling?")
+            .setView(msg)
+            .setPositiveButton("Keep") { _, _ ->
+                resolved = true
+                tick?.let { main.removeCallbacks(it) }
+                val saved = Components.confirmPendingDp(this)
+                if (saved != null) {
+                    toast(I18n.t("Saved %d dp").format(saved))
+                    dpRefreshUi?.invoke()
+                }
+            }
+            .setNegativeButton("Revert") { _, _ ->
+                resolved = true
+                tick?.let { main.removeCallbacks(it) }
+                Components.revertPendingDp(this)
+            }
+            .setOnDismissListener {
+                tick?.let { main.removeCallbacks(it) }
+                dpConfirmDialog = null
+                if (!resolved && Components.pendingDpConfirm != null) {
+                    // Dismissed via back press: revert safely instead of leaving unconfirmed scaling
+                    Components.revertPendingDp(this)
+                }
+            }
+            .show()
+        dpConfirmDialog = d
+        tick = object : Runnable {
+            override fun run() {
+                val cur = Components.pendingDpConfirm
+                if (cur == null || !d.isShowing || isFinishing) {
+                    if (d.isShowing) runCatching { d.dismiss() }
+                    return
+                }
+                val left = ((cur.expiresAt - System.currentTimeMillis() + 999L) / 1000L).coerceAtLeast(0L)
+                if (left <= 0L) {
+                    resolved = true
+                    runCatching { d.dismiss() }
+                    return
+                }
+                msg.text = I18n.t("Keep %d dp? Reverting in %d s…").format(cur.targetDp, left)
+                main.postDelayed(this, 500L)
+            }
+        }
+        main.postDelayed(tick!!, 500L)
+    }
+
+    private fun buildDisplayScaleCard(inner: Boolean): LinearLayout {
+        val c = (if (inner) innerCard() else card()).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        header.addView(label("Display scaling", if (inner) 15.5f else 17f, p.fg, bold = true),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val chevron = chevronBadge(false)
+        header.addView(chevron, LinearLayout.LayoutParams(30.dp, 30.dp).apply { leftMargin = 8.dp })
+        c.addView(header)
+
+        val sysDpNow = resources.configuration.smallestScreenWidthDp.coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
+        var selectedDp = Components.customDp(this).let { if (it in Components.CUSTOM_DP_MIN..Components.CUSTOM_DP_MAX) it else sysDpNow }
+        var liveCurrentDp = sysDpNow
+        var liveDefaultDp = sysDpNow
+        var liveOverridden = false
+        var liveCurDpi = 0
+
+        val statusLine = label("", 12.5f, p.sub, localize = false)
+        c.addView(statusLine, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 4.dp })
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        body.addView(View(this).apply { setBackgroundColor(p.stroke) },
+            LinearLayout.LayoutParams(MATCH_PARENT, 1.dp).apply { topMargin = 12.dp; bottomMargin = 12.dp })
+
+        val keepHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        keepHeader.addView(label("Keep across reboots", 15f, p.fg, bold = true),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = 12.dp })
+        lateinit var keepSw: Switch
+        lateinit var valChip: TextView
+        lateinit var infoLbl: TextView
+
+        fun updateLabels() {
+            val keepOn = Components.enabled(this@MainActivity, Components.KEY_CUSTOM_DP_ON)
+            val savedDp = Components.customDp(this@MainActivity)
+            statusLine.text = if (keepOn && savedDp in Components.CUSTOM_DP_MIN..Components.CUSTOM_DP_MAX) {
+                I18n.t("Keeping %d dp across reboots").format(savedDp)
+            } else {
+                I18n.t("Current: %d dp").format(liveCurrentDp)
+            }
+            statusLine.setTextColor(if (keepOn && savedDp in Components.CUSTOM_DP_MIN..Components.CUSTOM_DP_MAX) p.ok else p.sub)
+            valChip.text = "$selectedDp dp"
+            infoLbl.text = if (liveDefaultDp > 0 && liveDefaultDp != liveCurrentDp) {
+                I18n.t("Current: %d dp (default %d dp)").format(liveCurrentDp, liveDefaultDp)
+            } else {
+                I18n.t("Current: %d dp").format(liveCurrentDp)
+            }
+        }
+
+        keepSw = Switch(this).apply {
+            isChecked = Components.enabled(this@MainActivity, Components.KEY_CUSTOM_DP_ON)
+            styleSwitch(this)
+            setOnCheckedChangeListener { _, checked ->
+                HapticPrefs.uiTick(this@MainActivity)
+                Components.setCustomDp(this@MainActivity, checked, selectedDp)
+                updateLabels()
+                if (checked && Shell.state() == Shell.State.READY) {
+                    Components.applyCustomDpIfWanted(this@MainActivity, "switch")
+                }
+            }
+        }
+        keepHeader.addView(keepSw)
+        body.addView(keepHeader)
+        body.addView(label("Re-applies your Developer Options smallest width after every reboot (OriginOS resets it on startup).", 12.5f, p.sub),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 4.dp })
+
+        infoLbl = label("", 12.5f, p.sub, localize = false)
+        body.addView(infoLbl, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 10.dp })
+
+        val stepRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        stepRow.addView(label("Smallest width", 14f, p.fg), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        stepRow.addView(chip("−", false) {
+            HapticPrefs.uiTick(this@MainActivity)
+            selectedDp = (selectedDp - 10).coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
+            if (keepSw.isChecked) Components.setCustomDp(this@MainActivity, true, selectedDp)
+            updateLabels()
+        }, LinearLayout.LayoutParams(42.dp, 32.dp))
+        valChip = chip("$selectedDp dp", true, localize = false) {
+            promptText("Smallest width (dp)", selectedDp.toString(), "320–720") { txt ->
+                val v = txt.toIntOrNull()
+                if (v == null || v !in Components.CUSTOM_DP_MIN..Components.CUSTOM_DP_MAX) {
+                    toast(I18n.t("Enter a value between %d and %d dp").format(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX))
+                } else {
+                    selectedDp = v
+                    if (keepSw.isChecked) Components.setCustomDp(this@MainActivity, true, selectedDp)
+                    updateLabels()
+                }
+            }
+        }
+        stepRow.addView(valChip, LinearLayout.LayoutParams(WRAP_CONTENT, 32.dp).apply { leftMargin = 6.dp })
+        stepRow.addView(chip("+", false) {
+            HapticPrefs.uiTick(this@MainActivity)
+            selectedDp = (selectedDp + 10).coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
+            if (keepSw.isChecked) Components.setCustomDp(this@MainActivity, true, selectedDp)
+            updateLabels()
+        }, LinearLayout.LayoutParams(42.dp, 32.dp).apply { leftMargin = 6.dp })
+        body.addView(stepRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 12.dp })
+
+        fun fetchInfo(after: (() -> Unit)? = null) {
+            if (Shell.state() != Shell.State.READY) { after?.invoke(); return }
+            io.execute {
+                val raw = runCatching { Shell.oneShot(this@MainActivity, "display-dp-info") }.getOrNull().orEmpty()
+                runCatching {
+                    val o = org.json.JSONObject(raw)
+                    val cur = o.optInt("currentDp", 0)
+                    val def = o.optInt("defaultDp", 0)
+                    val dpi = o.optInt("curDpi", 0)
+                    val ovr = o.optBoolean("overridden", false)
+                    main.post {
+                        if (cur in Components.CUSTOM_DP_MIN..Components.CUSTOM_DP_MAX) liveCurrentDp = cur
+                        if (def > 0) liveDefaultDp = def
+                        liveCurDpi = dpi
+                        liveOverridden = ovr
+                        updateLabels()
+                        after?.invoke()
+                    }
+                }.onFailure { main.post { after?.invoke() } }
+            }
+        }
+
+        val actionsRow = FlowRow(this, 8.dp, 8.dp)
+        actionsRow.addView(chip("Apply", true) {
+            if (Shell.state() != Shell.State.READY) { toast("SolEngine isn't connected"); return@chip }
+            val target = selectedDp.coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
+            io.execute {
+                // Read exact pre-change density first so Revert restores cleanly
+                var prevOvr = liveOverridden
+                var prevDpi = liveCurDpi
+                runCatching {
+                    val o = org.json.JSONObject(Shell.oneShot(this@MainActivity, "display-dp-info").orEmpty())
+                    prevOvr = o.optBoolean("overridden", false)
+                    prevDpi = o.optInt("curDpi", 0)
+                }
+                val ok = Components.beginDpChange(this@MainActivity, target, prevOvr, prevDpi)
+                main.post {
+                    if (!ok) {
+                        toast("Couldn't change display scaling")
+                    } else if (Components.pendingDpConfirm != null) {
+                        showPendingDpDialogIfNeeded()
+                    } else {
+                        keepSw.isChecked = true
+                        toast(I18n.t("Saved %d dp").format(target))
+                        updateLabels()
+                    }
+                }
+            }
+        })
+        actionsRow.addView(chip("Use current", false) {
+            fetchInfo {
+                selectedDp = liveCurrentDp.coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
+                Components.setCustomDp(this@MainActivity, true, selectedDp)
+                keepSw.isChecked = true
+                updateLabels()
+                toast(I18n.t("Saved %d dp").format(selectedDp))
+            }
+        })
+        actionsRow.addView(chip("Reset to default", false) {
+            if (Shell.state() != Shell.State.READY) { toast("SolEngine isn't connected"); return@chip }
+            Components.setCustomDp(this@MainActivity, false, 0)
+            keepSw.isChecked = false
+            io.execute {
+                val r = runCatching { Shell.oneShot(this@MainActivity, "reset-dp") }.getOrNull()
+                main.post {
+                    if (r == "ok") {
+                        selectedDp = liveDefaultDp.coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
+                        fetchInfo()
+                        toast("Display scaling reset")
+                    } else {
+                        toast("Couldn't reset display scaling")
+                    }
+                }
+            }
+        })
+        body.addView(actionsRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 12.dp })
+
+        c.addView(body)
+        makeCollapsible("display_scale", c, listOf(header, statusLine), chevron, body, defaultOpen = false)
+        updateLabels()
+        fetchInfo()
+        dpRefreshUi = {
+            keepSw.isChecked = Components.enabled(this@MainActivity, Components.KEY_CUSTOM_DP_ON)
+            val saved = Components.customDp(this@MainActivity)
+            if (saved in Components.CUSTOM_DP_MIN..Components.CUSTOM_DP_MAX) selectedDp = saved
+            fetchInfo()
+        }
+        return c
     }
 
     private fun buildPowerCard(inner: Boolean): LinearLayout {
@@ -1529,7 +2124,8 @@ class MainActivity : Activity() {
             addView(buildThemeCard(inner = false), cardParams())
             addView(buildLanguageCard(inner = false), cardParams())
             addView(buildHapticsCard(inner = false), cardParams())
-            addView(lockable(buildStatusBarCard(inner = false)), cardParams())
+            addView(lockable(buildLockScreenCard(inner = false)), cardParams())
+            addView(lockable(buildDisplayScaleCard(inner = false)), cardParams())
             addView(buildPowerCard(inner = false), cardParams())
             addView(buildDiagCard(inner = false), cardParams())
             addView(buildSettingsActions(), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 4.dp })
@@ -2179,7 +2775,7 @@ class MainActivity : Activity() {
                 progressBackgroundTintList = ColorStateList.valueOf(p.sub)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) {
-                        if (fromUser) { l.text = title(v + min); save(v + min) }
+                        if (fromUser) { l.text = I18n.t(title(v + min)); save(v + min) }
                     }
                     override fun onStartTrackingTouch(sb: SeekBar) {}
                     override fun onStopTrackingTouch(sb: SeekBar) {}
@@ -2192,48 +2788,90 @@ class MainActivity : Activity() {
         slider({ "Size: $it%" }, Style.MIN_SIZE, Style.MAX_SIZE, prefs.getInt(Style.KEY_SIZE, Style.DEFAULT_SIZE)) {
             prefs.edit().putInt(Style.KEY_SIZE, it).apply()
         }
-        card.addView(Switch(this).apply {
-            text = "Gray numbers"
-            textSize = 13.5f
-            setTextColor(p.fg)
-            typeface = fontRegular
-            styleSwitch(this)
-            isChecked = prefs.getBoolean(Style.KEY_GRAY, false)
-            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(Style.KEY_GRAY, on).apply() }
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 10.dp })
-        card.addView(Switch(this).apply {
-            text = "Show CPU & GPU load"
-            textSize = 13.5f
-            setTextColor(p.fg)
-            typeface = fontRegular
-            styleSwitch(this)
-            isChecked = Style.showLoad(this@MainActivity)
-            setOnCheckedChangeListener { _, on ->
-                prefs.edit().putBoolean(Style.KEY_SHOW_LOAD, on).apply()
-                if (on && Components.enabled(this@MainActivity, Components.KEY_TEMP)) {
-                    io.execute { Shell.start(this@MainActivity, Shell.Kind.TEMP) }
+
+        fun layoutPicker(heading: String, prefKey: String, current: () -> String, options: List<Pair<String, String>>) {
+            card.addView(label(heading, 13.5f, p.fg).apply { setPadding(0, 12.dp, 0, 6.dp) })
+            val row = FlowRow(this, 8.dp, 8.dp)
+            fun renderChips() {
+                row.removeAllViews()
+                val cur = current()
+                options.forEach { (id, title) ->
+                    row.addView(chip(title, cur == id) {
+                        HapticPrefs.uiTick(this@MainActivity)
+                        prefs.edit().putString(prefKey, id).apply()
+                        renderChips()
+                    })
                 }
-                poll()
             }
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 10.dp })
-        card.addView(Switch(this).apply {
-            text = "Load as bars (upright in portrait)"
-            textSize = 13.5f
-            setTextColor(p.fg)
-            typeface = fontRegular
-            styleSwitch(this)
-            isChecked = Style.loadBars(this@MainActivity)
-            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(Style.KEY_LOAD_BARS, on).apply() }
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 10.dp })
-        card.addView(Switch(this).apply {
-            text = "Blur background"
-            textSize = 13.5f
-            setTextColor(p.fg)
-            typeface = fontRegular
-            styleSwitch(this)
-            isChecked = Style.blur(this@MainActivity)
-            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(Style.KEY_BLUR, on).apply() }
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 10.dp })
+            renderChips()
+            card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        layoutPicker(
+            "Portrait layout",
+            Style.KEY_PORTRAIT_LAYOUT,
+            { Style.portraitLayout(this@MainActivity) },
+            listOf(
+                Style.LAYOUT_VERTICAL to "Vertical",
+                Style.LAYOUT_HORIZONTAL to "Horizontal",
+                Style.LAYOUT_CAMERA to "Around camera",
+            ),
+        )
+        layoutPicker(
+            "Landscape layout",
+            Style.KEY_LANDSCAPE_LAYOUT,
+            { Style.landscapeLayout(this@MainActivity) },
+            listOf(
+                Style.LAYOUT_HORIZONTAL to "Horizontal",
+                Style.LAYOUT_VERTICAL to "Vertical",
+                Style.LAYOUT_CAMERA to "Around camera",
+            ),
+        )
+
+        fun tempSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+            card.addView(Switch(this).apply {
+                text = title
+                textSize = 13.5f
+                setTextColor(p.fg)
+                typeface = fontRegular
+                styleSwitch(this)
+                isChecked = checked
+                setOnCheckedChangeListener { _, on -> onChange(on) }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 10.dp })
+        }
+
+        tempSwitch("Battery temperature only", Style.batteryOnly(this)) { on ->
+            prefs.edit().putBoolean(Style.KEY_BATTERY_ONLY, on).apply()
+        }
+        tempSwitch("Gray numbers", prefs.getBoolean(Style.KEY_GRAY, false)) { on ->
+            prefs.edit().putBoolean(Style.KEY_GRAY, on).apply()
+        }
+        tempSwitch("Show CPU & GPU load", Style.showLoad(this)) { on ->
+            prefs.edit().putBoolean(Style.KEY_SHOW_LOAD, on).apply()
+            if (on && Components.enabled(this@MainActivity, Components.KEY_TEMP)) {
+                io.execute { Shell.start(this@MainActivity, Shell.Kind.TEMP) }
+            }
+            poll()
+        }
+        tempSwitch("Load as bars (upright in portrait)", Style.loadBars(this)) { on ->
+            prefs.edit().putBoolean(Style.KEY_LOAD_BARS, on).apply()
+        }
+        tempSwitch("Blur background", Style.blur(this)) { on ->
+            prefs.edit().putBoolean(Style.KEY_BLUR, on).apply()
+        }
+        tempSwitch("Hide in portrait", Style.hidePortrait(this)) { on ->
+            prefs.edit().putBoolean(Style.KEY_HIDE_PORTRAIT, on).apply()
+        }
+        tempSwitch("Respawn at center", Style.respawnCenter(this)) { on ->
+            prefs.edit().putBoolean(Style.KEY_RESPAWN_CENTER, on).apply()
+        }
+
+        val posRow = FlowRow(this, 8.dp, 8.dp)
+        posRow.addView(chip("Reset position", selected = false) {
+            HapticPrefs.uiTick(this@MainActivity)
+            Style.resetPosition(this@MainActivity)
+            toast("Position reset to center")
+        })
+        card.addView(posRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 12.dp })
     }
 
     // ------------------------------------------------------------------ stream to laptop
@@ -2619,7 +3257,7 @@ class MainActivity : Activity() {
                 val picked = Actions.defaultAction(k, allowRestore = false, allowToggle = true)
                 pa.setCustomAction(this, picked)
                 rerender()
-                if (k in setOf("revive", "launch_bg", "close_app", "open_app", "notice", "open_url", "shell_cmd", "run_routine")) {
+                if (k in setOf("revive", "launch_bg", "close_app", "open_app", "open_shortcut", "notice", "open_url", "shell_cmd", "run_routine")) {
                     editActionDetail(k, picked, allRoutines, null) {
                         pa.setCustomAction(this, picked)
                         rerender()
@@ -3212,16 +3850,23 @@ class MainActivity : Activity() {
             ?.let { t -> "${t.optInt("fingers", 2)}:${t.optString("gesture")}" } }
         .toSet()
 
-    /** Routines (any, on or off) that use this gesture with the other number of fingers, except [selfId]. */
-    private fun takenElsewhere(id: String, fingers: Int, selfId: String? = null): List<org.json.JSONObject> =
-        GestureStore.routinesFor(this, id, 3 - fingers).filter { it.optString("id") != selfId }
+    /** Routines (any, on or off) that use this gesture with the other 1f/2f finger count, except [selfId]. */
+    private fun takenElsewhere(id: String, fingers: Int, selfId: String? = null): List<Pair<Int, org.json.JSONObject>> {
+        if (fingers == 4) return emptyList()
+        val other = 3 - fingers
+        return GestureStore.routinesFor(this, id, other).filter { it.optString("id") != selfId }.map { other to it }
+    }
 
     /** Why (id, fingers) can't be picked now, or null. */
     private fun gestureBlock(id: String, fingers: Int, selfId: String? = null): String? {
+        if (fingers == 4) return null   // 4-finger intake accepts any shape, digit, swipe, or custom gesture
         if (fingers == 1) GestureStore.oneFingerWhy(this, id)?.let { return it }
         val other = takenElsewhere(id, fingers, selfId)
-        if (other.isNotEmpty()) return "${GestureStore.name(this, id)} is already used with ${GestureStore.fingersText(3 - fingers)} " +
-            "(${other.joinToString(", ") { "“${it.optString("name")}”" }}). A gesture belongs to one card at a time, so it can't be drawn both ways."
+        if (other.isNotEmpty()) {
+            val otherMode = GestureStore.fingersText(other.first().first)
+            return "${GestureStore.name(this, id)} is already used with $otherMode " +
+                "(${other.joinToString(", ") { "“${it.second.optString("name")}”" }}). A gesture belongs to one card at a time, so it can't be drawn both ways."
+        }
         return null
     }
 
@@ -3318,7 +3963,12 @@ class MainActivity : Activity() {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            top.addView(label("${fingers}f", 11f, p.sub, bold = true).apply {
+            val modeBadge = when (fingers) {
+                1 -> "1f"
+                4 -> "4f→1f"
+                else -> "2f"
+            }
+            top.addView(label(modeBadge, 11f, p.sub, bold = true, localize = false).apply {
                 gravity = Gravity.CENTER
                 setPadding(6.dp, 1.dp, 6.dp, 1.dp)
                 background = glass(8.dp, level = 2)
@@ -3378,7 +4028,7 @@ class MainActivity : Activity() {
     private fun addGestureWizard() {
         var selectedFingers = 2
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val modeRow = FlowRow(this, 8.dp, 8.dp)
         val modeHint = label("", 12f, p.sub).apply { setPadding(0, 8.dp, 0, 0) }
         val gridWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         lateinit var dlg: android.app.Dialog
@@ -3404,17 +4054,21 @@ class MainActivity : Activity() {
             modeRow.addView(chip("Two fingers", selectedFingers == 2) {
                 selectedFingers = 2
                 rebuild()
-            }, LinearLayout.LayoutParams(0, 34.dp, 1f))
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, 34.dp))
             modeRow.addView(chip("One finger", selectedFingers == 1) {
                 selectedFingers = 1
                 rebuild()
-            }, LinearLayout.LayoutParams(0, 34.dp, 1f).apply { leftMargin = 8.dp })
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, 34.dp))
+            modeRow.addView(chip("4-finger swipe", selectedFingers == 4) {
+                selectedFingers = 4
+                rebuild()
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, 34.dp))
 
-            modeHint.text = if (selectedFingers == 2) {
-                "Draw anywhere with two fingers — swipes, shapes & digits."
-            } else {
-                "Closed shapes only (circle, square, triangle, 8) so normal scrolling never triggers them."
-            }
+            modeHint.text = I18n.t(when (selectedFingers) {
+                2 -> "Draw anywhere with two fingers — swipes, shapes & digits."
+                4 -> "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger."
+                else -> "Closed shapes only (circle, square, triangle, 8) so normal scrolling never triggers them."
+            })
 
             gridWrap.removeAllViews()
             val used = usedGestures()
@@ -3547,7 +4201,11 @@ class MainActivity : Activity() {
         val used = usedGestures()
         lateinit var dlg: android.app.Dialog
         pad.onDrawing = { d, f ->
-            val fingers = if (f >= 2) 2 else 1
+            val fingers = when {
+                f >= 4 -> 4
+                f >= 2 -> 2
+                else -> 1
+            }
             val how = GestureStore.fingersText(fingers)
             val r = GestureStore.recognize(this, d, 0.35f * pad.width, fingers)
             val id = r.id
@@ -3752,7 +4410,11 @@ class MainActivity : Activity() {
             ok.forEach { picks += it.first }
         }
         shown += "New" to listOf("Record a custom gesture…")
-        SolCubeDialog.Builder(this).setTitle(if (fingers == 1) "One-finger gesture" else "Two-finger gesture")
+        SolCubeDialog.Builder(this).setTitle(when (fingers) {
+            1 -> "One-finger gesture"
+            4 -> "4-finger intake gesture"
+            else -> "Two-finger gesture"
+        })
             .setGroupedItems(shown) { _, w ->
                 if (w < picks.size) done(picks[w])
                 else recordGesture(null) { id ->
@@ -3949,6 +4611,131 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun pickAppShortcut(onPick: (pkg: String, shortcutId: String, label: String) -> Unit) {
+        if (Shell.state() != Shell.State.READY) {
+            toast("SolEngine isn't connected")
+            return
+        }
+        data class Item(val pkg: String, val app: String, val id: String, val label: String, val pinned: Boolean)
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val search = android.widget.EditText(this).apply {
+            hint = I18n.t("Search shortcuts…")
+            setSingleLine()
+            textSize = 14.5f
+            setTextColor(p.fg)
+            setHintTextColor(p.sub)
+            typeface = fontRegular
+            background = glass(14.dp)
+            setPadding(14.dp, 10.dp, 14.dp, 10.dp)
+        }
+        wrap.addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listBox.addView(label("Loading shortcuts…", 13.5f, p.sub).apply { setPadding(4.dp, 14.dp, 4.dp, 8.dp) })
+        wrap.addView(listBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8.dp })
+
+        var dlg: android.app.Dialog? = null
+        var allItems: List<Item> = emptyList()
+        var loaded = false
+
+        fun resizeDialog() {
+            val d = dlg ?: return
+            val win = d.window ?: return
+            val max = (resources.displayMetrics.heightPixels * 0.78f).toInt()
+            win.setLayout(win.attributes.width, max)
+        }
+
+        fun renderList(q: String) {
+            listBox.removeAllViews()
+            if (!loaded) {
+                listBox.addView(label("Loading shortcuts…", 13.5f, p.sub).apply { setPadding(4.dp, 14.dp, 4.dp, 8.dp) })
+                return
+            }
+            val needle = q.trim().lowercase()
+            val shown = if (needle.isEmpty()) allItems else allItems.filter {
+                it.label.lowercase().contains(needle) || it.app.lowercase().contains(needle) || it.pkg.lowercase().contains(needle)
+            }
+            if (shown.isEmpty()) {
+                listBox.addView(label("No shortcuts found", 13.5f, p.sub).apply { setPadding(4.dp, 14.dp, 4.dp, 8.dp) })
+                return
+            }
+            val grouped = linkedMapOf<String, MutableList<Item>>()
+            for (it in shown) grouped.getOrPut(it.app) { mutableListOf() }.add(it)
+            var first = true
+            for ((app, items) in grouped) {
+                listBox.addView(label(app.uppercase(), 11.5f, p.link, bold = true, localize = false).apply {
+                    letterSpacing = 0.06f
+                    setPadding(4.dp, if (first) 6.dp else 14.dp, 4.dp, 4.dp)
+                })
+                first = false
+                items.forEachIndexed { idx, item ->
+                    if (idx > 0) listBox.addView(View(this).apply { setBackgroundColor(p.stroke) },
+                        LinearLayout.LayoutParams(MATCH_PARENT, 1.dp.coerceAtLeast(1)).apply { leftMargin = 8.dp; rightMargin = 8.dp })
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(10.dp, 11.dp, 10.dp, 11.dp)
+                        background = ripple(null, 12.dp)
+                        setOnClickListener {
+                            dlg?.dismiss()
+                            onPick(item.pkg, item.id, item.label)
+                        }
+                    }
+                    row.addView(label(item.label, 14.5f, p.fg, localize = false).apply {
+                        maxLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    if (item.pinned) {
+                        row.addView(label("Pinned", 11f, p.sub).apply { setPadding(8.dp, 0, 0, 0) })
+                    }
+                    listBox.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                }
+            }
+        }
+
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { if (loaded) renderList(s?.toString().orEmpty()) }
+        })
+
+        dlg = SolCubeDialog.Builder(this)
+            .setTitle("Pick app shortcut")
+            .setView(wrap)
+            .setNegativeButton("Cancel", null)
+            .show()
+
+        io.execute {
+            val raw = runCatching { Shell.oneShot(this, "list-shortcuts") }.getOrNull().orEmpty()
+            val parsed = mutableListOf<Item>()
+            runCatching {
+                val arr = org.json.JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val pkg = o.optString("pkg")
+                    val id = o.optString("id")
+                    if (pkg.isEmpty() || id.isEmpty()) continue
+                    var lbl = o.optString("label").trim()
+                    if (lbl.isEmpty()) {
+                        val resId = o.optInt("resId", 0)
+                        if (resId != 0) {
+                            lbl = runCatching { packageManager.getResourcesForApplication(pkg).getString(resId) }.getOrDefault("").trim()
+                        }
+                    }
+                    if (lbl.isEmpty()) continue
+                    parsed += Item(pkg, appName(pkg), id, lbl, o.optBoolean("pinned", false))
+                }
+            }
+            parsed.sortWith(compareBy<Item> { it.app.lowercase() }.thenBy { it.label.lowercase() })
+            main.post {
+                if (isFinishing || dlg?.isShowing != true) return@post
+                allItems = parsed
+                loaded = true
+                renderList(search.text?.toString().orEmpty())
+                if (parsed.isNotEmpty()) resizeDialog()
+            }
+        }
+    }
+
     private fun editActionDetail(
         k: String,
         act: org.json.JSONObject,
@@ -3963,6 +4750,10 @@ class MainActivity : Activity() {
             "close_app" -> pickMultiApps("Close these apps", act.optJSONArray("apps") ?: org.json.JSONArray().also { act.put("apps", it) }, userOnly = false) { rebuild() }
             "close_apps" -> pickMultiApps("Keep these apps open", act.optJSONArray("except") ?: org.json.JSONArray().also { act.put("except", it) }, userOnly = false) { rebuild() }
             "open_app" -> pickSingleApp("Open app", emptyList()) { pkg -> act.put("pkg", pkg); rebuild() }
+            "open_shortcut" -> pickAppShortcut { pkg, sid, lbl ->
+                act.put("pkg", pkg).put("shortcutId", sid).put("label", lbl)
+                rebuild()
+            }
             "notice" -> promptText("Status pill text", act.optString("text"), "Message to show") { t -> act.put("text", t); rebuild() }
             "open_url" -> promptText("Open link / URL", act.optString("url"), "https://example.com") { u -> act.put("url", u); rebuild() }
             "shell_cmd" -> promptText("Shell command", act.optString("cmd"), "e.g. input keyevent 3") { c -> act.put("cmd", c); rebuild() }
@@ -4003,6 +4794,19 @@ class MainActivity : Activity() {
             "open_app" -> {
                 val pkg = a.optString("pkg")
                 row.addView(chip(if (pkg.isEmpty()) "Pick app" else appName(pkg).take(14), pkg.isNotEmpty()) {
+                    editActionDetail(at, a, allRoutines, selfRoutineId, onUpdate)
+                }, LinearLayout.LayoutParams(WRAP_CONTENT, 32.dp).apply { leftMargin = 6.dp })
+            }
+            "open_shortcut" -> {
+                val pkg = a.optString("pkg")
+                val sid = a.optString("shortcutId")
+                val lbl = a.optString("label")
+                val chipTxt = when {
+                    lbl.isNotEmpty() -> lbl.take(16)
+                    pkg.isNotEmpty() -> appName(pkg).take(16)
+                    else -> "Pick shortcut"
+                }
+                row.addView(chip(chipTxt, pkg.isNotEmpty() && sid.isNotEmpty()) {
                     editActionDetail(at, a, allRoutines, selfRoutineId, onUpdate)
                 }, LinearLayout.LayoutParams(WRAP_CONTENT, 32.dp).apply { leftMargin = 6.dp })
             }
@@ -4085,7 +4889,7 @@ class MainActivity : Activity() {
                     val act = Actions.defaultAction(k, allowRestore = isRoutine)
                     acts.put(act)
                     rebuild()
-                    if (k in setOf("open_app", "launch_bg", "close_app", "notice", "open_url", "shell_cmd", "run_routine")) {
+                    if (k in setOf("open_app", "open_shortcut", "launch_bg", "close_app", "notice", "open_url", "shell_cmd", "run_routine")) {
                         editActionDetail(k, act, allRoutines, selfRoutineId, rebuild)
                     }
                 }.show()
@@ -4197,17 +5001,32 @@ class MainActivity : Activity() {
             // ---- Status pill
             val pillCard = card()
             pillCard.addView(label("Status pill", 14.5f, p.fg, bold = true))
+            val showPill = pr.optBoolean("pill", true)
             pillCard.addView(Switch(this).apply {
-                text = "Show actions instead of name"
+                text = "Show status pill"
                 textSize = 13.5f
                 setTextColor(p.fg)
                 typeface = fontRegular
                 styleSwitch(this)
-                isChecked = Profiles.pillActions(pr)
-                setOnCheckedChangeListener { _, c -> pr.put("pillActions", c) }
+                isChecked = showPill
+                setOnCheckedChangeListener { _, c -> pr.put("pill", c); rebuild() }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8.dp })
-            pillCard.addView(label("Off: shows the profile name (e.g. “Wallet” / “Wallet off”). On: shows what changed (e.g. “NFC on” / “NFC off”).",
-                12f, p.sub).apply { setPadding(0, 4.dp, 0, 0) })
+            if (showPill) {
+                pillCard.addView(Switch(this).apply {
+                    text = "Show actions instead of name"
+                    textSize = 13.5f
+                    setTextColor(p.fg)
+                    typeface = fontRegular
+                    styleSwitch(this)
+                    isChecked = Profiles.pillActions(pr)
+                    setOnCheckedChangeListener { _, c -> pr.put("pillActions", c) }
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8.dp })
+                pillCard.addView(label("Off: shows the profile name (e.g. “Wallet” / “Wallet off”). On: shows what changed (e.g. “NFC on” / “NFC off”).",
+                    12f, p.sub).apply { setPadding(0, 4.dp, 0, 0) })
+            } else {
+                pillCard.addView(label("Off: runs quietly without showing the status pill.",
+                    12f, p.sub).apply { setPadding(0, 4.dp, 0, 0) })
+            }
             dynamic.addView(pillCard, cardParams())
         }
         rebuild()
@@ -4355,8 +5174,11 @@ class MainActivity : Activity() {
             // ---- When
             val whenCard = card()
             whenCard.addView(label("When", 14.5f, p.fg, bold = true))
-            val trigName = if (type == "gesture") Routines.TRIGGERS[if (t.optInt("fingers", 2) == 1) "gesture1" else "gesture"]
-                else Routines.TRIGGERS[type]
+            val trigName = if (type == "gesture") Routines.TRIGGERS[when (t.optInt("fingers", 2)) {
+                1 -> "gesture1"
+                4 -> "gesture4"
+                else -> "gesture"
+            }] else Routines.TRIGGERS[type]
             whenCard.addView(hScroll(chip("${trigName ?: "Pick trigger"}  ▾", true) {
                 val trigGroups = if (type == "gesture") Routines.TRIGGER_GROUPS
                 else Routines.TRIGGER_GROUPS.filter { it.first != "Gestures" }
@@ -4365,10 +5187,14 @@ class MainActivity : Activity() {
                 SolCubeDialog.Builder(this).setTitle("When")
                     .setGroupedItems(groups) { _, w ->
                         val k = flatKeys[w]
-                        if (k == "gesture" || k == "gesture1") {
-                            val f = if (k == "gesture1") 1 else 2
+                        if (k == "gesture" || k == "gesture1" || k == "gesture4") {
+                            val f = when (k) {
+                                "gesture1" -> 1
+                                "gesture4" -> 4
+                                else -> 2
+                            }
                             t.put("type", "gesture").put("fingers", f)
-                            // the picked gesture may not exist that way (one-finger rules, or taken by the other card)
+                            // the picked gesture may not exist that way (one-finger rules, swipe-only, or taken by another mode)
                             val g = t.optString("gesture")
                             if (g.isNotEmpty() && gestureBlock(g, f, id) != null) t.remove("gesture")
                         } else {
@@ -4498,6 +5324,7 @@ class MainActivity : Activity() {
                 whenCard.addView(label(when {
                     !GestureStore.on(this) -> "Gestures are off. Turn them on in the Gestures card."
                     gf == 1 -> "One finger, draw it big, anywhere. Not on the lock screen."
+                    gf == 4 -> "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen."
                     else -> "Two fingers a little apart, draw it big, anywhere. Not on the lock screen."
                 }, 12f, p.sub)
                     .apply { setPadding(0, 6.dp, 0, 0) })
@@ -4818,6 +5645,22 @@ class MainActivity : Activity() {
             if (acts.length() > 0) doCard.addView(label("“Back to before” puts back what that setting was before a routine last changed it.", 11.5f, p.sub)
                 .apply { setPadding(0, 4.dp, 0, 0) })
             dynamic.addView(doCard, cardParams())
+
+            // ---- Status pill
+            val pillCard = card()
+            pillCard.addView(label("Status pill", 14.5f, p.fg, bold = true))
+            pillCard.addView(Switch(this).apply {
+                text = "Show status pill"
+                textSize = 13.5f
+                setTextColor(p.fg)
+                typeface = fontRegular
+                styleSwitch(this)
+                isChecked = r.optBoolean("pill", true)
+                setOnCheckedChangeListener { _, c -> r.put("pill", c) }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8.dp })
+            pillCard.addView(label("Off: runs quietly without showing the status pill.",
+                12f, p.sub).apply { setPadding(0, 4.dp, 0, 0) })
+            dynamic.addView(pillCard, cardParams())
         }
         rebuild()
 

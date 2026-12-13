@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import android.os.IBinder;
@@ -75,7 +78,7 @@ public final class SolCubeDaemon extends ISolCubeDaemon.Stub {
             }
             L.i("replacing daemon v" + runningVer + " with v" + apkVersion);
             askExisting(secret, "SHUTDOWN");
-            long waitUntil = System.currentTimeMillis() + 2500L;
+            long waitUntil = System.currentTimeMillis() + 2470L;
             while (System.currentTimeMillis() < waitUntil) {
                 if (askExisting(secret, "PING") == null) break;
                 try { Thread.sleep(100); } catch (InterruptedException ignored) { break; }
@@ -134,7 +137,7 @@ public final class SolCubeDaemon extends ISolCubeDaemon.Stub {
                 String now = resolveApkPath();
                 if (!now.equals(startApk)) { onApkChanged(); return; }
             }
-        }, "update-watch");
+        }, "vesper-watch");
         t.setDaemon(true);
         t.start();
     }

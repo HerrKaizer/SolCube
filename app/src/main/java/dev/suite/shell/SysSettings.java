@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import android.content.AttributionSource;
@@ -231,6 +234,16 @@ final class SysSettings {
         } catch (Throwable ignored) {}
         exec("am", "broadcast", "-n", "dev.suite/.TestReceiver",
                 "-a", "dev.suite.RT_RUN", "--es", "id", id);
+    }
+
+    static void sendEmergencyEvent(String action) {
+        NOTICE_EXEC.execute(() -> {
+            try {
+                sendIpcWithWake(new JSONObject().put("cmd", "emerg").put("action", action), 2500);
+            } catch (Throwable t) {
+                L.i("sendEmergencyEvent(" + action + ") failed: " + t);
+            }
+        });
     }
 
     static boolean triggerRoutine(String triggerType) {

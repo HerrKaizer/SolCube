@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import dev.suite.ISolCubeService;
@@ -63,7 +66,7 @@ public class FiUserService extends ISolCubeService.Stub {
             cool = o.optInt("cool", 420);
             reselect = true;   // pick the game again with the new values
             if (loop == null) {
-                loop = new Thread(this::run, "fi-loop");
+                loop = new Thread(this::run, "fi-cadence");
                 loop.start();
             } else {
                 L.i("settings changed");
@@ -111,7 +114,7 @@ public class FiUserService extends ISolCubeService.Stub {
 
     static void offAll() {
         SysSettings.put("system", "gamecube_frame_interpolation", "0:-1:0:0:0");
-        SysSettings.put("global", "gpu_memc_frame_rate", "x_0_0_0_-1_-1_-1");
+        SysSettings.put("global", "gpu_memc_frame_rate", "quiesce_0_0_0_-1_-1_-1");
     }
 
     private String fiValue() { return "1:3:" + pid + ":" + src + ":" + dst; }

@@ -1,6 +1,12 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
+import android.content.AttributionSource;
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.media.AudioAttributes;
 import android.media.AudioFocusInfo;
 import android.media.AudioManager;
@@ -13,6 +19,7 @@ import dev.suite.ISolCubeService;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -73,12 +80,49 @@ public class MixUserService extends ISolCubeService.Stub {
             Object thread = at.getMethod("systemMain").invoke(null);
             base = (Context) at.getMethod("getSystemContext").invoke(thread);
         }
-        if ("com.android.shell".equals(base.getPackageName())) return base;
+        Context c = base;
+        if (!"com.android.shell".equals(base.getPackageName())) {
+            try {
+                c = base.createPackageContext("com.android.shell", 0);
+            } catch (Throwable t) {
+                L.e("shell context", t);
+            }
+        }
+        fixShellAttribution(c);
+        return c;
+    }
+
+    private static void fixShellAttribution(Context c) {
+        if (c == null) return;
         try {
-            return base.createPackageContext("com.android.shell", 0);
+            AttributionSource attr = new AttributionSource.Builder(android.os.Process.myUid())
+                    .setPackageName("com.android.shell")
+                    .build();
+            Context cur = c;
+            while (cur instanceof ContextWrapper) cur = ((ContextWrapper) cur).getBaseContext();
+            if (cur != null) {
+                setFieldInHierarchy(cur, "mOpPackageName", "com.android.shell");
+                setFieldInHierarchy(cur, "mBasePackageName", "com.android.shell");
+                setFieldInHierarchy(cur, "mAttributionSource", attr);
+            }
+            ContentResolver cr = c.getContentResolver();
+            if (cr != null) {
+                setFieldInHierarchy(cr, "mPackageName", "com.android.shell");
+                setFieldInHierarchy(cr, "mAttributionSource", attr);
+            }
         } catch (Throwable t) {
-            L.e("shell context", t);
-            return base;
+            L.e("fixShellAttribution", t);
+        }
+    }
+
+    private static void setFieldInHierarchy(Object target, String name, Object value) {
+        for (Class<?> cls = target.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+            try {
+                Field f = cls.getDeclaredField(name);
+                f.setAccessible(true);
+                f.set(target, value);
+                return;
+            } catch (Throwable ignored) {}
         }
     }
 

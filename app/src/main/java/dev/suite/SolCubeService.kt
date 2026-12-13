@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.app.Notification
@@ -28,6 +31,7 @@ object SolCubeHost {
     private var ripple: RippleHost? = null
     private var temp: TempOverlay? = null
     private var stream: StreamOverlay? = null
+    private var lockFace: LockFaceOverlay? = null
     private var worker: HandlerThread? = null
     private var bg: Handler? = null
     private var enablingA11y = false
@@ -134,6 +138,7 @@ object SolCubeHost {
                 Intent.ACTION_SCREEN_OFF -> "off"
                 else -> "unlock"
             }
+            main.post { lockFace?.onScreenEvent(ev) }
             val b = bg ?: return
             b.post {
                 for (k in listOf(Shell.Kind.ROUTINES, Shell.Kind.STATUSBAR)) {
@@ -221,6 +226,8 @@ object SolCubeHost {
         ripple?.dropA11yKeepAlive()
         if (temp?.usingA11y == true) { temp?.stop(); temp = null }
         if (stream?.usingA11y == true) { stream?.stop(); stream = null }
+        if (lockFace != null) { lockFace?.stop(); lockFace = null }
+        EmergencyLock.onA11yDisconnected()
         if (!SolCubeService.anyEnabled(app)) {
             stop()
         } else if (!SolCubeService.running) {
@@ -239,9 +246,15 @@ object SolCubeHost {
         bg?.post { Components.reconcile(app) }
     }
 
+    fun onLockFpTouch() {
+        main.post { lockFace?.onFpTouch() }
+    }
+
     fun onConfigurationChanged() {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { onConfigurationChanged() }; return }
         temp?.onConfigurationChanged()
+        lockFace?.onConfigurationChanged()
+        EmergencyLock.onConfigurationChanged()
     }
 
     fun stop() {
@@ -250,6 +263,8 @@ object SolCubeHost {
         ripple?.stop(); ripple = null
         temp?.stop(); temp = null
         stream?.stop(); stream = null
+        lockFace?.stop(); lockFace = null
+        EmergencyLock.onA11yDisconnected()
         if (!started) return
         started = false
         Shell.removeStateListener(engineListener)
@@ -333,6 +348,18 @@ object SolCubeHost {
         } else {
             temp?.stop(); temp = null
         }
+        val hideFace = Components.enabled(app, Components.KEY_HIDE_FACE_TIPS)
+        val hideSb = Components.enabled(app, Components.KEY_SB_LOCK)
+        if (hideFace || hideSb) {
+            if (lockFace == null && SolCubeA11y.instance != null) {
+                lockFace = LockFaceOverlay(app).also { it.start() }
+            } else {
+                lockFace?.updateGeometry()
+            }
+        } else {
+            lockFace?.stop(); lockFace = null
+        }
+        EmergencyLock.syncOverlay(app)
     }
 }
 
@@ -347,8 +374,8 @@ class SolCubeService : Service() {
         @Volatile var running = false
 
         fun anyEnabled(ctx: Context): Boolean =
-            listOf(Components.KEY_CTS, Components.KEY_GAME, Components.KEY_SR, Components.KEY_TEMP, Components.KEY_FPS, Components.KEY_STREAM, Components.KEY_MIX, Routines.KEY, Profiles.KEY, Components.KEY_SB_LOCK)
-                .any { Components.enabled(ctx, it) }
+            listOf(Components.KEY_CTS, Components.KEY_GAME, Components.KEY_SR, Components.KEY_TEMP, Components.KEY_FPS, Components.KEY_STREAM, Components.KEY_MIX, Routines.KEY, Profiles.KEY, Components.KEY_SB_LOCK, Components.KEY_SB_HIDE, Components.KEY_HIDE_FACE_TIPS, Components.KEY_CUSTOM_DP_ON)
+                .any { Components.enabled(ctx, it) } || EmergencyLock.isEnabled(ctx) || EmergencyLock.isActive(ctx)
 
         /** Starts/updates or stops the host runtime (a11y first, FGS fallback). */
         fun sync(ctx: Context) = SolCubeHost.sync(ctx)

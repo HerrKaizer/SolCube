@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import android.media.AudioManager;
@@ -44,10 +47,28 @@ final class PowerKey {
     static volatile boolean cts = true;     // hold = Circle to Search
     static volatile boolean act = false;    // hold = "Power button hold" card's action
     static volatile boolean routine = false; // hold = Routine trigger (priority when matched)
+    static volatile boolean emergEnabled = false; // Power hold + Vol Down double-tap -> Emergency Lock
+    static volatile boolean emergActive = false;  // Emergency Lock currently active (Power hold -> fake boot)
+    static volatile boolean hasDedicatedVolDown = false;
+    static volatile boolean volDownGrabbed = false;
     static volatile boolean started;
 
     static final Object lock = new Object();
     static boolean down, pass, fired;
+    static boolean emergPending, emergFired, emergBootFired;
+    static int emergVolTaps;
+    static long emergVolDownAt;
+    static final long EMERG_TAP_WINDOW_MS = 850;
+    static final long EMERG_SCREENSHOT_FALLBACK_MS = 450;
+    static final long EMERG_FAKE_BOOT_HOLD_MS = 1200;
+    static final long VOL_CHORD_DELAY_MS = 50;
+
+    // Grabbed dedicated Volume Down state (prevents volume decrease / HUD on Power+VolDown screenshot)
+    static final Object volDownLock = new Object();
+    static boolean vdPending, vdInjected;
+    static long vdDownUptime;
+    static int vdRepeatCount;
+    static ScheduledFuture<?> vdDelayTask, vdRepeater;
     // volume keys: currently held (0 = down, 1 = up) and when one was last pressed
     static final boolean[] volHeld = new boolean[2];
     static long volPressedAt = -1_000_000;
@@ -56,7 +77,11 @@ final class PowerKey {
     static CtsListener.Capture cap;
 
     static Object input, power, audioSvc;
-    static Method inject, isInteractive, adjustVol;
+    static Method inject, isInteractive, userActivity, adjustVol;
+    static volatile boolean bootAwake;
+    static volatile long bootAwakeUntil;
+    static final Object bootAwakeLock = new Object();
+    static Thread bootAwakeThread;
     static final Map<Integer, Integer> scanToKey = new HashMap<>();
     static final ScheduledExecutorService keyRepeater = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "key-repeat");
@@ -80,10 +105,14 @@ final class PowerKey {
     }
 
     static synchronized void start(String powerDev, String... volumeDevs) {
-        start(powerDev, "", volumeDevs);
+        start(powerDev, "", null, volumeDevs);
     }
 
     static synchronized void start(String powerDev, String powerDevName, String... volumeDevs) {
+        start(powerDev, powerDevName, null, volumeDevs);
+    }
+
+    static synchronized void start(String powerDev, String powerDevName, String volDownGrabDev, String... volumeDevs) {
         if (started || powerDev == null || powerDev.isEmpty()) return;
         try {
             Class<?> img = Class.forName("android.hardware.input.InputManagerGlobal");
@@ -94,16 +123,32 @@ final class PowerKey {
             power = Class.forName("android.os.IPowerManager$Stub")
                     .getMethod("asInterface", IBinder.class).invoke(null, b);
             isInteractive = power.getClass().getMethod("isInteractive");
+            // Find IPowerManager.userActivity(int displayId, long time, int event, int flags) or (long time, int event, int flags)
+            for (Method m : power.getClass().getMethods()) {
+                if (!"userActivity".equals(m.getName())) continue;
+                Class<?>[] ps = m.getParameterTypes();
+                if ((ps.length == 4 && ps[0] == int.class && ps[1] == long.class && ps[2] == int.class && ps[3] == int.class)
+                        || (ps.length == 3 && ps[0] == long.class && ps[1] == int.class && ps[2] == int.class)) {
+                    userActivity = m;
+                    break;
+                }
+            }
         } catch (Throwable t) {
             L.i("power key disabled (no inject/power service): " + t);
             return;
         }
         loadKeyLayout(powerDev, powerDevName);
         started = true;
+        volDownGrabbed = false;
         Thread t = new Thread(() -> readPower(powerDev), "power");
         t.setDaemon(true); t.start();
         for (String v : volumeDevs) {
-            Thread vt = new Thread(() -> readVolume(v), "volume");
+            boolean grab = volDownGrabDev != null && volDownGrabDev.equals(v);
+            if (grab) volDownGrabbed = true;
+            Thread vt = new Thread(() -> {
+                if (grab) readVolumeDownGrabbed(v);
+                else readVolume(v);
+            }, grab ? "volume-down" : "volume");
             vt.setDaemon(true); vt.start();
         }
         Thread timer = new Thread(PowerKey::timer, "power-timer");
@@ -227,6 +272,65 @@ final class PowerKey {
 
     static boolean interactive() {
         try { return (Boolean) isInteractive.invoke(power); } catch (Throwable t) { return true; }
+    }
+
+    /** Resets Android's Keyguard / PowerManager user-activity sleep timer from shell UID 2000. */
+    static void pokeUserActivity() {
+        long now = SystemClock.uptimeMillis();
+        if (!interactive()) {
+            injectKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_WAKEUP, now, now, 0);
+            injectKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_WAKEUP, now, now, 0);
+        }
+        try {
+            if (power != null && userActivity != null) {
+                if (userActivity.getParameterCount() == 4) {
+                    userActivity.invoke(power, 0, now, 0, 0);
+                } else {
+                    userActivity.invoke(power, now, 0, 0);
+                }
+                return;
+            }
+        } catch (Throwable t) {
+            L.i("userActivity invoke failed: " + t);
+        }
+        // Fallback if IPowerManager.userActivity signature differs: inject harmless wake key
+        injectKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_WAKEUP, now, now, 0);
+        injectKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_WAKEUP, now, now, 0);
+    }
+
+    /** Keeps the screen awake across Android's 5s Keyguard timeout for the entire triple boot loop. */
+    static void setBootAwake(boolean on) {
+        synchronized (bootAwakeLock) {
+            if (!on) {
+                bootAwake = false;
+                bootAwakeUntil = 0L;
+                bootAwakeLock.notifyAll();
+                return;
+            }
+            bootAwake = true;
+            bootAwakeUntil = SystemClock.elapsedRealtime() + 65_000L;
+            if (bootAwakeThread == null || !bootAwakeThread.isAlive()) {
+                bootAwakeThread = new Thread(() -> {
+                    while (true) {
+                        synchronized (bootAwakeLock) {
+                            if (!bootAwake || SystemClock.elapsedRealtime() >= bootAwakeUntil) {
+                                bootAwake = false;
+                                break;
+                            }
+                        }
+                        pokeUserActivity();
+                        synchronized (bootAwakeLock) {
+                            if (!bootAwake) break;
+                            try { bootAwakeLock.wait(2000L); } catch (InterruptedException e) { break; }
+                        }
+                    }
+                }, "boot-awake");
+                bootAwakeThread.setDaemon(true);
+                bootAwakeThread.start();
+            } else {
+                bootAwakeLock.notifyAll();
+            }
+        }
     }
 
     static boolean injectKeyEvent(int action, int keyCode, long downTime, long eventTime, int repeatCount) {
@@ -396,41 +500,271 @@ final class PowerKey {
     }
 
     static void onVolume(int idx, boolean pressed) {
+        boolean triggerLock = false;
         synchronized (lock) {
             volHeld[idx] = pressed;
             if (pressed) {
-                volPressedAt = CtsListener.now();
-                if (down && !pass && !fired) {             // combo: hand power to the system now
+                long now = CtsListener.now();
+                volPressedAt = now;
+                if (emergActive) {
+                    return;
+                }
+                if (idx == 0 && down && emergEnabled && !emergFired) {
+                    if (emergVolTaps == 0 || now - emergVolDownAt > EMERG_TAP_WINDOW_MS) {
+                        emergVolTaps = 1;
+                    } else {
+                        emergVolTaps++;
+                    }
+                    emergVolDownAt = now;
+                    if (emergVolTaps >= 2) {
+                        emergFired = true;
+                        emergPending = false;
+                        fired = true;
+                        pass = false;
+                        emergActive = true;
+                        emergVolTaps = 0;
+                        cap = null;
+                        triggerLock = true;
+                    } else if (!pass && !fired) {
+                        emergPending = true;
+                        cap = null;
+                        lock.notifyAll();
+                    }
+                } else if (down && !pass && !fired) {             // combo: hand power to the system now
                     pass = true;
                     injectKey(KeyEvent.ACTION_DOWN, downUptime);
                 }
             }
         }
+        if (triggerLock) {
+            L.i("emergency lock triggered (power hold + vol down x2)");
+            Haptics.singleClick();
+            Thread st = new Thread(EmergencyStealth::engage, "emerg-stealth");
+            st.setDaemon(true);
+            st.start();
+            SysSettings.sendEmergencyEvent("lock");
+        }
     }
 
     static void onPower(int val) {
         if (val == 2) return;   // autorepeat
+        boolean shortWhileLocked = false;
+        boolean wakeFirst = false;
+        boolean takeScreenshot = false;
+        boolean cancelVol = false;
         synchronized (lock) {
             if (val == 1) {
                 down = true; fired = false; cap = null;
+                emergPending = false; emergFired = false; emergBootFired = false;
+                emergVolTaps = 0; emergVolDownAt = 0;
                 AppKeeper.kick();
                 downAt = CtsListener.now(); downUptime = SystemClock.uptimeMillis();
-                // a volume key already down (or pressed a moment ago): it's a combo
-                // (screenshot / power menu), so give power to the system right away
-                boolean combo = volHeld[0] || volHeld[1] || downAt - volPressedAt < COMBO_WINDOW_MS;
-                pass = combo || !interactive();
-                if (combo) L.i("power+volume combo (volume first)");
-                if (pass) injectKey(KeyEvent.ACTION_DOWN, downUptime);   // screen off: wake now
-                lock.notifyAll();                                        // wake the hold timer
+                if (emergActive) {
+                    pass = false;
+                    cancelVol = true;
+                    lock.notifyAll();
+                } else {
+                    // If Emergency Lock is enabled and Vol Down was just pressed / is held right with Power,
+                    // enter emergPending so pressing Power+VolDown together + tapping VolDown a 2nd time
+                    // triggers Emergency Lock without firing power_hold; releasing after 1 tap (or holding)
+                    // triggers a native screenshot via KEYCODE_SYSRQ.
+                    boolean volDownFirst = emergEnabled && !volHeld[1] && (volHeld[0] || downAt - volPressedAt < COMBO_WINDOW_MS);
+                    if (volDownFirst && interactive()) {
+                        emergPending = true;
+                        emergVolTaps = 1;
+                        emergVolDownAt = downAt;
+                        pass = false;
+                        cancelVol = true;
+                        lock.notifyAll();
+                    } else {
+                        // a volume key already down (or pressed a moment ago): it's a combo
+                        // (screenshot / power menu), so give power to the system right away
+                        boolean combo = volHeld[0] || volHeld[1] || downAt - volPressedAt < COMBO_WINDOW_MS;
+                        pass = combo || !interactive();
+                        if (combo) L.i("power+volume combo (volume first)");
+                        if (pass) injectKey(KeyEvent.ACTION_DOWN, downUptime);   // screen off: wake now
+                        lock.notifyAll();                                        // wake the hold timer
+                    }
+                }
             } else {
                 down = false;
-                if (pass) injectKey(KeyEvent.ACTION_UP, downUptime);
-                else if (!fired) {                                       // short press
-                    injectKey(KeyEvent.ACTION_DOWN, downUptime);
-                    injectKey(KeyEvent.ACTION_UP, downUptime);
+                if (emergActive) {
+                    if (!emergBootFired) {
+                        shortWhileLocked = true;
+                        wakeFirst = !interactive();
+                    }
+                    emergBootFired = false;
+                    cap = null;
+                } else {
+                    boolean wasEmerg = emergFired || emergPending;
+                    // User pressed Power + Vol Down once and released Power -> normal screenshot!
+                    if (emergPending && !emergFired && emergVolTaps == 1 && !pass && !fired) {
+                        takeScreenshot = true;
+                    }
+                    emergPending = false; emergFired = false; emergVolTaps = 0;
+                    if (pass) injectKey(KeyEvent.ACTION_UP, downUptime);
+                    else if (!fired && !wasEmerg) {                      // short press
+                        injectKey(KeyEvent.ACTION_DOWN, downUptime);
+                        injectKey(KeyEvent.ACTION_UP, downUptime);
+                    }
+                    cap = null;
                 }
-                cap = null;
             }
+        }
+        if (cancelVol) {
+            cancelPendingVolDown();
+            return;
+        }
+        if (takeScreenshot) {
+            L.i("power + vol down -> screenshot");
+            long now = SystemClock.uptimeMillis();
+            if (!injectKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SYSRQ, now, now, 0)
+                    || !injectKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SYSRQ, now, now, 0)) {
+                SysSettings.exec("input", "keyevent", "120");
+            }
+        }
+        if (shortWhileLocked) {
+            if (wakeFirst) {
+                long now = SystemClock.uptimeMillis();
+                injectKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_WAKEUP, now, now, 0);
+                injectKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_WAKEUP, now, now, 0);
+            }
+            SysSettings.sendEmergencyEvent("power_short");
+        }
+    }
+
+    static void cancelPendingVolDown() {
+        synchronized (volDownLock) {
+            vdPending = false;
+            if (vdDelayTask != null) { vdDelayTask.cancel(false); vdDelayTask = null; }
+        }
+    }
+
+    private static void startInjectedVolDownLocked() {
+        long now = SystemClock.uptimeMillis();
+        vdInjected = true;
+        vdDownUptime = now;
+        vdRepeatCount = 0;
+        if (!injectKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN, now, now, 0)) {
+            adjustVolumeFallback(KeyEvent.KEYCODE_VOLUME_DOWN);
+        }
+        if (vdRepeater != null) vdRepeater.cancel(false);
+        final long dt = now;
+        vdRepeater = keyRepeater.scheduleAtFixedRate(() -> {
+            int rep;
+            synchronized (volDownLock) {
+                if (!vdInjected || vdDownUptime != dt) return;
+                rep = ++vdRepeatCount;
+            }
+            if (!injectKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN, dt, SystemClock.uptimeMillis(), rep)) {
+                adjustVolumeFallback(KeyEvent.KEYCODE_VOLUME_DOWN);
+            }
+        }, 400, 50, TimeUnit.MILLISECONDS);
+    }
+
+    private static void handleGrabbedVolDown(int val) {
+        if (val != 0 && val != 1) return; // ignore kernel autorepeat; we drive clean repeats via keyRepeater
+        onVolume(0, val == 1);
+        if (val == 1) {
+            boolean swallow;
+            boolean delayForChord;
+            synchronized (lock) {
+                swallow = emergActive || (emergEnabled && (down || emergPending || emergFired));
+                delayForChord = emergEnabled && !swallow;
+            }
+            synchronized (volDownLock) {
+                if (vdDelayTask != null) { vdDelayTask.cancel(false); vdDelayTask = null; }
+                if (vdRepeater != null) { vdRepeater.cancel(false); vdRepeater = null; }
+                vdPending = false;
+                if (swallow) return;
+                if (delayForChord) {
+                    vdPending = true;
+                    vdDelayTask = keyRepeater.schedule(() -> {
+                        boolean suppress;
+                        synchronized (lock) {
+                            suppress = down || emergActive || emergPending || emergFired;
+                        }
+                        synchronized (volDownLock) {
+                            if (!vdPending) return;
+                            vdPending = false;
+                            vdDelayTask = null;
+                            if (suppress) return;
+                            startInjectedVolDownLocked();
+                        }
+                    }, VOL_CHORD_DELAY_MS, TimeUnit.MILLISECONDS);
+                } else {
+                    startInjectedVolDownLocked();
+                }
+            }
+        } else {
+            boolean wasPending = false;
+            boolean sendUp = false;
+            long dt = SystemClock.uptimeMillis();
+            synchronized (volDownLock) {
+                if (vdDelayTask != null) { vdDelayTask.cancel(false); vdDelayTask = null; }
+                if (vdRepeater != null) { vdRepeater.cancel(false); vdRepeater = null; }
+                if (vdPending) {
+                    vdPending = false;
+                    wasPending = true;
+                } else if (vdInjected) {
+                    vdInjected = false;
+                    dt = vdDownUptime;
+                    sendUp = true;
+                }
+            }
+            boolean tapNow = false;
+            if (wasPending) {
+                synchronized (lock) {
+                    tapNow = !down && !emergActive && !emergPending && !emergFired;
+                }
+            }
+            if (tapNow) {
+                long now = SystemClock.uptimeMillis();
+                if (!injectKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN, now, now, 0)) {
+                    adjustVolumeFallback(KeyEvent.KEYCODE_VOLUME_DOWN);
+                } else {
+                    injectKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_DOWN, now, now, 0);
+                }
+            } else if (sendUp) {
+                injectKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_DOWN, dt, SystemClock.uptimeMillis(), 0);
+            }
+        }
+    }
+
+    static void readVolumeDownGrabbed(String dev) {
+        FileDescriptor fd = null;
+        try {
+            fd = android.system.Os.open(dev, android.system.OsConstants.O_RDONLY, 0);
+            Method ioctl = android.system.Os.class.getMethod("ioctlInt", FileDescriptor.class, int.class);
+            ioctl.invoke(null, fd, EVIOCGRAB);
+            L.i("volume-down key grabbed: " + dev);
+            FileInputStream in = new FileInputStream(fd);
+            byte[] b = new byte[24 * 16];
+            while (true) {
+                int n = in.read(b);
+                if (n <= 0) break;
+                for (int o = 0; o + 24 <= n; o += 24) {
+                    int type = (b[o + 16] & 0xff) | (b[o + 17] & 0xff) << 8;
+                    int code = (b[o + 18] & 0xff) | (b[o + 19] & 0xff) << 8;
+                    int val = (b[o + 20] & 0xff) | (b[o + 21] & 0xff) << 8 | (b[o + 22] & 0xff) << 16 | (b[o + 23]) << 24;
+                    if (type == EV_KEY && code == KEY_VOLUMEDOWN) {
+                        handleGrabbedVolDown(val);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            L.i("volume-down grabbed reader stopped (" + dev + "): " + t);
+        } finally {
+            boolean sendUp = false;
+            long dt = SystemClock.uptimeMillis();
+            synchronized (volDownLock) {
+                vdPending = false;
+                if (vdDelayTask != null) { vdDelayTask.cancel(false); vdDelayTask = null; }
+                if (vdRepeater != null) { vdRepeater.cancel(false); vdRepeater = null; }
+                if (vdInjected) { vdInjected = false; dt = vdDownUptime; sendUp = true; }
+            }
+            if (sendUp) injectKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_DOWN, dt, SystemClock.uptimeMillis(), 0);
+            try { if (fd != null) android.system.Os.close(fd); } catch (Throwable ignored) {}
         }
     }
 
@@ -465,15 +799,57 @@ final class PowerKey {
             try { Thread.sleep(15); } catch (InterruptedException e) { return; }
             CtsListener.Capture c = null;
             boolean fire = false;
+            boolean fireFakeBoot = false;
+            boolean fireScreenshot = false;
             synchronized (lock) {
                 if (down && !pass && !fired) {
-                    long held = CtsListener.now() - downAt;
-                    if (cts && CtsListener.animate && cap == null && held >= CtsListener.captureAfter(holdMs)) {
-                        cap = new CtsListener.Capture();
-                        cap.start();
+                    long now = CtsListener.now();
+                    long held = now - downAt;
+                    if (emergActive) {
+                        if (!emergBootFired && held >= EMERG_FAKE_BOOT_HOLD_MS) {
+                            emergBootFired = true;
+                            fired = true;
+                            fireFakeBoot = true;
+                        }
+                    } else if (emergPending) {
+                        // Waiting to see if Vol Down is tapped a second time, or held for a real screenshot
+                        if (volHeld[0] && now - emergVolDownAt >= EMERG_SCREENSHOT_FALLBACK_MS) {
+                            emergPending = false;
+                            fired = true;
+                            fireScreenshot = true;
+                        } else if (!volHeld[0] && now - emergVolDownAt > EMERG_TAP_WINDOW_MS) {
+                            emergPending = false;
+                        }
+                    } else if (!cts && !act && !routine) {
+                        // Only emergency lock is using the power-key grab: wait 800 ms for a Vol Down
+                        // combo, then pass through so normal power-menu long-press still works.
+                        if (held >= 800) {
+                            pass = true;
+                            injectKey(KeyEvent.ACTION_DOWN, downUptime);
+                        }
+                    } else {
+                        if (cts && CtsListener.animate && cap == null && held >= CtsListener.captureAfter(holdMs)) {
+                            cap = new CtsListener.Capture();
+                            cap.start();
+                        }
+                        if (held >= holdMs) { fired = true; fire = true; c = cap; }
                     }
-                    if (held >= holdMs) { fired = true; fire = true; c = cap; }
                 }
+            }
+            if (fireScreenshot) {
+                L.i("power + vol down hold -> screenshot");
+                long now = SystemClock.uptimeMillis();
+                if (!injectKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SYSRQ, now, now, 0)
+                        || !injectKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SYSRQ, now, now, 0)) {
+                    SysSettings.exec("input", "keyevent", "120");
+                }
+            }
+            if (fireFakeBoot) {
+                L.i("emergency lock: power hold -> fake vivo boot loop");
+                if (!bootAwake) {
+                    setBootAwake(true);
+                }
+                SysSettings.sendEmergencyEvent("fake_boot");
             }
             if (fire) {
                 if (routine && CtsListener.triggerRoutine("power_hold")) {

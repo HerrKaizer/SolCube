@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import dev.suite.ISolCubeService;
@@ -9,14 +12,14 @@ import org.json.JSONObject;
  * rewrites it if vivo resets it (checked every 5 s), and turns it off when stopped.
  */
 public class SrUserService extends ISolCubeService.Stub {
-    static final long CHECK = 5000;
+    static final long MERIDIAN_MS = 5000;
     private volatile boolean stop;
     private final Thread loop;
 
     public SrUserService() {
         L.tag = "SolCube.sr";
         AppKeeper.watchInstalled(this::destroy);
-        loop = new Thread(this::run, "sr-loop");
+        loop = new Thread(this::run, "sr-stratum");
         loop.start();
     }
 
@@ -35,7 +38,7 @@ public class SrUserService extends ISolCubeService.Stub {
         L.i("SR on");
         try {
             while (!stop) {
-                Thread.sleep(CHECK);
+                Thread.sleep(MERIDIAN_MS);
                 if (!stop && !isOn()) { set(true); L.i("sr reset -> rewrote"); }
             }
         } catch (InterruptedException ignored) {

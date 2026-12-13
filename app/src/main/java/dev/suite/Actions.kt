@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import org.json.JSONArray
@@ -37,6 +40,7 @@ object Actions {
             "keep_awake" to "Keep screen on",
             "extra_dim" to "Extra dim",
             "grayscale" to "Grayscale",
+            "hide_status_bar" to "Hide status bar",
             "saver" to "Battery saver",
             "boost" to "Boost mode",
             "lock" to "Lock screen",
@@ -44,6 +48,7 @@ object Actions {
         ),
         "Apps & Navigation" to listOf(
             "open_app" to "Open app",
+            "open_shortcut" to "Run app shortcut",
             "launch_bg" to "Launch in background",
             "close_app" to "Close specific apps",
             "close_apps" to "Close all apps",
@@ -87,7 +92,7 @@ object Actions {
         "wifi", "data", "bluetooth", "nfc", "airplane", "location", "auto_sync",
         "ringer", "dnd", "media", "ring_vol", "notif_vol", "alarm_vol",
         "brightness", "auto_brightness", "dark_mode", "rotation", "screen_timeout",
-        "keep_awake", "extra_dim", "grayscale", "saver", "boost",
+        "keep_awake", "extra_dim", "grayscale", "hide_status_bar", "saver", "boost",
         "temp_pill", "fps_counter", "frame_interp", "super_res", "play_together",
         "stream_laptop", "gestures", "cts_touch", "cts_button", "cts_nav", "power_hold",
     )
@@ -103,7 +108,7 @@ object Actions {
             "stream_laptop" -> listOf("on", "wide", "off")
             "media_control" -> return listOf("play_pause", "play", "pause", "next", "prev", "stop")
             "wait" -> return listOf("1", "3", "5", "10", "30")
-            "open_app", "launch_bg", "close_app", "close_apps", "revive",
+            "open_app", "open_shortcut", "launch_bg", "close_app", "close_apps", "revive",
             "lock", "wake_screen", "go_home", "open_url", "circle_to_search",
             "gemini_cts", "gemini_live", "notice",
             "vibrate", "screenshot", "run_routine", "shell_cmd" -> return emptyList()
@@ -162,6 +167,7 @@ object Actions {
             "launch_bg", "close_app" -> put("apps", JSONArray())
             "close_apps" -> put("except", JSONArray())
             "open_app" -> put("pkg", "")
+            "open_shortcut" -> { put("pkg", ""); put("shortcutId", ""); put("label", "") }
             "notice" -> put("text", "")
             "open_url" -> put("url", "")
             "shell_cmd" -> put("cmd", "")
@@ -183,7 +189,22 @@ object Actions {
                 when {
                     pkg.isEmpty() -> I18n.t("Open app")
                     gr.code == I18n.LANG_DE -> "${appName(pkg)} öffnen"
+                    gr.code == I18n.LANG_JA -> "${appName(pkg)}を開く"
                     else -> "${gr.openVerb} ${appName(pkg)}"
+                }
+            }
+            type == "open_shortcut" -> {
+                val pkg = o.optString("pkg")
+                val sid = o.optString("shortcutId")
+                val lbl = o.optString("label").ifEmpty { sid }
+                when {
+                    pkg.isEmpty() || sid.isEmpty() -> I18n.t("Run app shortcut")
+                    else -> {
+                        val app = appName(pkg)
+                        if (app.equals(lbl, ignoreCase = true)) lbl
+                        else if (gr.code == I18n.LANG_ZH || gr.code == I18n.LANG_JA) "$app：$lbl"
+                        else "$app: $lbl"
+                    }
                 }
             }
             type == "close_app" -> {
@@ -192,7 +213,11 @@ object Actions {
                     0 -> I18n.t("Close specific apps")
                     1 -> {
                         val nm = appName(apps!!.getString(0))
-                        if (gr.code == I18n.LANG_DE) "$nm schließen" else "${gr.closeVerb} $nm"
+                        when (gr.code) {
+                            I18n.LANG_DE -> "$nm schließen"
+                            I18n.LANG_JA -> "${nm}を閉じる"
+                            else -> "${gr.closeVerb} $nm"
+                        }
                     }
                     else -> I18n.t("Close $n apps")
                 }
@@ -208,11 +233,13 @@ object Actions {
                     0 -> I18n.t("Launch in background")
                     1 -> {
                         val nm = appName(targets!!.getString(0))
-                        if (gr.code == I18n.LANG_DE) {
-                            "$nm im Hintergrund starten"
-                        } else {
-                            val sfx = if (gr.launchBgSuffix.isNotEmpty()) " ${gr.launchBgSuffix}" else ""
-                            "${gr.launchVerb} $nm$sfx"
+                        when (gr.code) {
+                            I18n.LANG_DE -> "$nm im Hintergrund starten"
+                            I18n.LANG_JA -> "${nm}をバックグラウンド起動"
+                            else -> {
+                                val sfx = if (gr.launchBgSuffix.isNotEmpty()) " ${gr.launchBgSuffix}" else ""
+                                "${gr.launchVerb} $nm$sfx"
+                            }
                         }
                     }
                     else -> I18n.t("Launch $n apps in bg")
@@ -229,6 +256,7 @@ object Actions {
                         I18n.LANG_PL -> "${gr.pillWord} „$clip”"
                         I18n.LANG_DE -> "${gr.pillWord} „$clip“"
                         I18n.LANG_ZH -> "${gr.pillWord}“$clip”"
+                        I18n.LANG_JA -> "${gr.pillWord}「$clip」"
                         else -> "${gr.pillWord} “$clip”"
                     }
                 }
@@ -238,7 +266,11 @@ object Actions {
                 if (u.isEmpty()) I18n.t("Open link")
                 else {
                     val shortU = u.removePrefix("https://").removePrefix("http://").take(28)
-                    if (gr.code == I18n.LANG_DE) "$shortU öffnen" else "${gr.openVerb} $shortU"
+                    when (gr.code) {
+                        I18n.LANG_DE -> "$shortU öffnen"
+                        I18n.LANG_JA -> "${shortU}を開く"
+                        else -> "${gr.openVerb} $shortU"
+                    }
                 }
             }
             type == "shell_cmd" -> {
@@ -250,11 +282,16 @@ object Actions {
                 when {
                     id.isEmpty() -> I18n.t("Run routine")
                     gr.code == I18n.LANG_DE -> "${routineName(id)} ausführen"
+                    gr.code == I18n.LANG_JA -> "${routineName(id)}を実行"
                     else -> "${gr.runVerb} ${routineName(id)}"
                 }
             }
             o.optString("value") == "toggle" ->
-                if (gr.code == I18n.LANG_DE) "$name umschalten" else "${gr.togglePrefix}$name"
+                when (gr.code) {
+                    I18n.LANG_DE -> "$name umschalten"
+                    I18n.LANG_JA -> "${name}を切り替え"
+                    else -> "${gr.togglePrefix}$name"
+                }
             type == "media_control" -> "${gr.mediaPrefix}${valueText(type, o.optString("value", "play_pause"))}"
             type == "stream_laptop" -> I18n.t(when (o.optString("value")) {
                 "wide" -> "Laptop 16:10 screen"
@@ -273,7 +310,7 @@ object Actions {
                 val valTxt = valueText(type, o.optString("value"))
                 when {
                     gr.code == I18n.LANG_DE -> "$name: $valTxt"
-                    gr.code == I18n.LANG_ZH -> "$name：$valTxt"
+                    gr.code == I18n.LANG_ZH || gr.code == I18n.LANG_JA -> "$name：$valTxt"
                     gr.code == I18n.LANG_FR -> "$name : ${valTxt.lowercase()}"
                     gr.useColonForActionValue -> "$name: ${valTxt.lowercase()}"
                     else -> "$name ${valTxt.lowercase()}"

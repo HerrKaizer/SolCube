@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.Manifest
@@ -317,7 +320,11 @@ class SetupActivity : Activity() {
             }
             addView(globe, LinearLayout.LayoutParams(14.dp, 14.dp).apply { rightMargin = 5.dp })
             val cur = I18n.current()
-            val codeText = if (cur == I18n.LANG_ZH) "中文" else cur.uppercase()
+            val codeText = when (cur) {
+                I18n.LANG_ZH -> "中文"
+                I18n.LANG_JA -> "日本語"
+                else -> cur.uppercase()
+            }
             addView(TextView(this@SetupActivity).apply {
                 text = codeText
                 textSize = 11.5f

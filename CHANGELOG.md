@@ -2,6 +2,67 @@
 
 Newest first. Every build bumps `versionCode`/`versionName` in `app/build.gradle.kts`; release tags are `v<versionName>`.
 
+## 6.2.3
+- Added **4-finger swipe** gesture intake mode: swipe anywhere with four fingers (subtle tick + "Draw gesture" pill) to arm a 4-second window, then draw any open or closed shape, swipe, digit, or multi-stroke custom gesture with one finger — never conflicts with scrolling, double-tapping, or 3-finger screenshots.
+- Added an orphan safeguard for **Hide status bar** so saving routines/profiles or reconnecting SolEngine automatically clears a stale hidden state if no enabled routine, profile, or button shortcut uses it.
+- 6.2.0–6.2.2 were test builds of the above.
+
+## 6.1.0
+- Fixed Circle to Search stopping and **Gemini CTS** opening the Google browser instead of the overlay after toggling Developer Options off and back on: SolEngine now checks `Settings.Secure.assistant`, `voice_interaction_service`, and live `VoiceInteractionManagerService` binding (not just `role.ASSISTANT`), cycles and rebinds Google's `GsaVoiceInteractionService` automatically on connect or failed trigger, and retries once before falling back.
+- Added **Settings → Display scaling** to persist a custom smallest width (dp) across reboots on OriginOS 7 (which resets Developer Options scaling on startup), with a 1-tap **Use current** capture, live DP readout, **Reset to default**, and a 10-second safety confirmation dialog that auto-reverts if not confirmed.
+- Fixed **Hide status bar** leaving system/notification icons stuck hidden until lock/unlock on OriginOS 7 when disabled or removed from a routine (now auto-restores orphaned `hide_status_bar` routines and nudges SystemUI cleanly on clear).
+
+## 6.0.6
+- Routines, Profiles & Shortcuts upgrades:
+  - Added **Run app shortcut** action: pick any enabled static, dynamic, or pinned Android app shortcut (via searchable grouped picker) to launch directly from a Routine, per-app Profile, or power-button shortcut.
+  - Added per-routine and per-profile **Show status pill** toggle so individual routines or profiles can run quietly without showing the status pill.
+  - Added stateful **Hide status bar** action (with **Back to before** in Routines, automatic restore on exit in Profiles, and **Toggle** on power-button shortcuts), coordinated cleanly with lock-screen status bar hiding.
+- 6.0.5 was a test build of the above.
+
+## 6.0.4
+- Temperature & FPS overlay overhaul:
+  - Added independent **Portrait layout** and **Landscape layout** selectors (**Vertical**, **Horizontal**, and **Around camera**, which splits FPS + CPU/GPU load and temperatures around the top or side camera punch-hole cutout).
+  - Added **Battery temperature only**, **Hide in portrait**, **Respawn at center**, and a 1-tap **Reset position** button.
+  - Fixed FPS and temperature pills blinking on refresh (including with blur background and custom Developer Options DP width) by locking exact pill dimensions, avoiding redundant `updateViewLayout` calls, and preserving vivo's blur material across ticks.
+- 5.7.28–6.0.3 were test builds of the above.
+
+## 5.7.27
+- Added Japanese (日本語) language support across the UI, setup wizard, feature tour, and routine/action summaries (now 10 languages).
+- Added **Hide face unlock text** in Settings → Lock screen and improved lock-screen status bar hiding (also hides clock and notification icons, re-asserts after screen-on, and drops the top mask instantly when touching the ultrasonic fingerprint sensor).
+- Fixed the temperature/FPS overlay pill drifting on rotation or having its saved position overwritten by accidental taps.
+- 5.7.26 was a test build of the above.
+
+## 5.7.25
+- Fixed routines failing to trigger while the phone is locked in Battery Saver mode: the routines engine now watches Wi-Fi network events via `ConnectivityManager.NetworkCallback` and schedules a single exact allow-while-idle `AlarmManager` wakeup for timed, `Wi-Fi out of range`, `Screen off for a while`, `Wi-Fi is off`, and windowed routines (holding a short bounded `WakeLock` only while handling those events).
+- Fixed `shellContext` package attribution (`com.android.shell`) so SolEngine's live system settings observers and Wi-Fi network callbacks no longer fail with `Package android does not belong to 2000`.
+- App restarts / SolEngine re-attaches no longer wipe `inRange`, `goneSince`, or condition baselines for unchanged routines.
+- Running a routine (e.g. turning Battery Saver on) no longer clears `prevCond` for unrelated routines, only re-baselining triggers that mirror the settings that routine actually changed.
+- 5.7.24 was a test build of the above.
+
+## 5.7.23
+- Promo test option (adb only): `IslandReceiver --ei min <ms>` shortens how long each queued island notice stays; 0 restores the normal 1.6 s.
+
+## 5.7.22
+- Test build for promo recordings (a duplicate pill hook, removed again; use `dev.suite/.IslandReceiver`).
+
+## 5.7.21
+- Test hook `dev.suite.DEMO_FPS` (adb only): the FPS pill shows a random number in a set range for a while, for promo recordings (screen recording caps the display at 60 Hz).
+
+## 5.7.20
+- Opening an app in a mini (floating) window over a game no longer counts as leaving it: the game's Profile (e.g. Boost, temp pill, fps counter) and "Game closed" / "App closed" routines now wait until the game is really off screen, not just out of focus.
+- A game's Profile no longer switches off and back on about a second after launch (a splash or game-mode window briefly holds focus while the game starts).
+- 5.7.19 was a test build of the above.
+
+## 5.7.17
+- Fixed Circle to Search's **Soft swell** (BlueLM) vibration being silently dropped as background-only on OriginOS 7 once `com.android.shell` becomes cached (`PatternHe` reason now carries `TCTHEV-9001` so its usage stays `USAGE_COMMUNICATION_REQUEST` instead of being rewritten to `USAGE_MEDIA`).
+
+## 5.7.16
+- Settings now combines **Hide status bar** and a new **Notifications over fingerprint** switch inside a single **Lock screen** card. Turning **Notifications over fingerprint** on sets `vivo_finger_type` to `1` (restoring the phone's original type when turned off) so lock screen notifications can sit at the bottom instead of above the fingerprint icon (takes effect after a restart).
+
+## 5.7.15
+- Do Not Disturb from Routines and Profiles is now "Priority only" instead of Total silence. Total silence also muted media and alarms, so a user's volume was stuck at zero after "Game on" (and Bedtime could silence morning alarms).
+- A change waiting for "Back to before" (e.g. Do Not Disturb from "Game on", waiting for "Game over") is put back as soon as the routine that would restore it is switched off or deleted, also when all routines are off. Before, it stayed changed for good.
+
 ## 5.7.14
 - Setup step 3 fits on the screen again: the Wi-Fi note is one short line (and only shows off Wi-Fi, also in preview), the intro sentence is gone since the picture shows it, and a step that still has to scroll stays inside its card with faded edges instead of sliding over the logo.
 

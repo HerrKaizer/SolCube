@@ -1,10 +1,15 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
+import android.os.IBinder;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 
 /**
  * Runs as the adb shell user (via app_process). Reads the raw touchscreen and,
@@ -262,10 +267,52 @@ public class CtsListener {
         }
     }
 
+    static volatile boolean lockMaskActive = false; // hide lockscreen top bar / face mask instantly on FP touch
+    private static int prevFrameCount = 0;
+    private static long lastFpTouchSent = 0L;
+    private static Object wmService;
+    private static Method wmKeyguardLocked;
+
+    private static boolean isKeyguardLockedFast() {
+        try {
+            if (wmService == null || wmKeyguardLocked == null) {
+                IBinder b = (IBinder) Class.forName("android.os.ServiceManager")
+                        .getMethod("getService", String.class).invoke(null, "window");
+                if (b != null) {
+                    wmService = Class.forName("android.view.IWindowManager$Stub")
+                            .getMethod("asInterface", IBinder.class).invoke(null, b);
+                    wmKeyguardLocked = wmService.getClass().getMethod("isKeyguardLocked");
+                }
+            }
+            if (wmService != null && wmKeyguardLocked != null) {
+                return Boolean.TRUE.equals(wmKeyguardLocked.invoke(wmService));
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     static void frame() {
         int count = 0;
-        for (int i = 0; i < SLOTS; i++) if (id[i] >= 0) count++;
+        int firstSlot = -1;
+        for (int i = 0; i < SLOTS; i++) if (id[i] >= 0) {
+            if (firstSlot < 0) firstSlot = i;
+            count++;
+        }
         long t = now();
+        int prev = prevFrameCount;
+        prevFrameCount = count;
+        // Zero-latency ultrasonic fingerprint touch detector: if the lockscreen mask is enabled and
+        // a single finger just touched the lower-center FP sensor zone while Keyguard is locked,
+        // hide the black bar immediately (~100ms before biometric unlock animation even starts).
+        if (lockMaskActive && count == 1 && prev == 0 && firstSlot >= 0 && maxX > 0 && maxY > 0
+                && !PowerKey.emergActive && t - lastFpTouchSent > 250L) {
+            float nx = (float) x[firstSlot] / maxX;
+            float ny = (float) y[firstSlot] / maxY;
+            if (nx >= 0.34f && nx <= 0.66f && ny >= 0.65f && ny <= 0.90f && isKeyguardLockedFast()) {
+                lastFpTouchSent = t;
+                SysSettings.sendEmergencyEvent("fp_touch");
+            }
+        }
         synchronized (lock) {
             fingersDown = count;
             if (navWait && count > 0) {
@@ -550,15 +597,23 @@ public class CtsListener {
 
     static void launch() {
         long t0 = System.nanoTime();
-        try {
-            if (vims == null) vims = CtsTrigger.service();
-            if (CtsTrigger.trigger(vims, 1)) {
-                L.i("fired direct " + (System.nanoTime() - t0) / 1000000 + "ms");
-                return;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (vims == null) vims = CtsTrigger.service();
+                if (CtsTrigger.trigger(vims, 1)) {
+                    L.i("fired direct " + (System.nanoTime() - t0) / 1000000 + "ms" + (attempt > 0 ? " (after repair)" : ""));
+                    return;
+                }
+            } catch (Throwable e) {
+                vims = null; // service may have restarted; re-fetch next time
+                L.e("error", e);
             }
-        } catch (Throwable e) {
-            vims = null; // service may have restarted; re-fetch next time
-            L.e("error", e);
+            if (attempt == 0) {
+                String res = ShellActions.ensureGoogleAssistant(true);
+                if ("no-google".equals(res) || "failed".equals(res)) break;
+                vims = null;
+                try { Thread.sleep(450); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            }
         }
         try { // fallback: MiCTS app
             L.i("direct call failed, falling back to MiCTS");

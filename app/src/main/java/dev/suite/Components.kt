@@ -1,7 +1,11 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -59,6 +63,14 @@ object Components {
     // ------------------------------------------------------------------ status
 
     const val KEY_SB_LOCK = "sb_hide_lock"
+    const val KEY_SB_HIDE = "sb_hide_always"
+    const val KEY_HIDE_FACE_TIPS = "lock_hide_face_tips"
+    const val KEY_VIVO_FINGER_TYPE = "vivo_finger_type"
+    private const val KEY_FP_TYPE_ORIG = "vivo_finger_type_orig"
+    const val KEY_CUSTOM_DP_ON = "custom_dp_on"
+    const val KEY_CUSTOM_DP = "custom_dp"
+    const val CUSTOM_DP_MIN = 320
+    const val CUSTOM_DP_MAX = 720
 
     data class Status(
         val shell: Shell.State,
@@ -134,6 +146,7 @@ object Components {
         Shell.service(Shell.Kind.STREAM)?.let { runCatching { it.command("exit") } }
         Shell.stop(ctx, Shell.Kind.STREAM)   // its destroy() also restores the screen
         streamModeChanged(ctx)
+        applyCustomDpIfWanted(ctx, "stream exit")
         return "ok"
     }
 
@@ -186,7 +199,8 @@ object Components {
     fun holdAction(ctx: Context) = prefs(ctx).getBoolean(KEY_HOLD_ACT, false)
 
     fun ctsServiceWanted(ctx: Context): Boolean =
-        ctsTouch(ctx) || ctsButton(ctx) || ctsNav(ctx) || holdAction(ctx) || Routines.needsCtsListener(ctx)
+        ctsTouch(ctx) || ctsButton(ctx) || ctsNav(ctx) || holdAction(ctx) ||
+            Routines.needsCtsListener(ctx) || EmergencyLock.isEnabled(ctx) || EmergencyLock.isActive(ctx)
 
     const val KEY_FREEZE = "cts_freeze"
     // Tested 2026-11-15: with the ripple in the accessibility overlay, Circle to Search's screenshot
@@ -204,16 +218,22 @@ object Components {
         val btnCts = ctsButton(ctx)
         val btnAct = holdAction(ctx)
         val btnRt = Routines.hasEnabledTrigger(ctx, "power_hold")
+        val emergOn = EmergencyLock.isEnabled(ctx)
+        val emergAct = EmergencyLock.isActive(ctx)
+        val lockMask = enabled(ctx, KEY_HIDE_FACE_TIPS) || enabled(ctx, KEY_SB_LOCK)
         return JSONObject()
             // two-finger / nav holds pause while the phone is the game pad
             .put("touch", touchCts || touchRt)
             .put("touchCts", touchCts)
             .put("touchRoutine", touchRt)
             // one physical gesture: routine (when matched), else Circle to Search OR the hold card's action
-            .put("button", btnCts || btnAct || btnRt)
+            .put("button", btnCts || btnAct || btnRt || emergOn || emergAct)
             .put("buttonCts", btnCts)
             .put("buttonAct", btnAct)
             .put("buttonRoutine", btnRt)
+            .put("emergEnabled", emergOn)
+            .put("emergActive", emergAct)
+            .put("lockMask", lockMask)
             .put("nav", navCts || navRt)
             .put("navCts", navCts)
             .put("navRoutine", navRt)
@@ -249,10 +269,20 @@ object Components {
         if (on && key != KEY_HOLD_ACT) ensureCtsAssistant(ctx, "switched on", toast = true)
     }
 
-    /** Circle to Search needs Google as the default assistant with screen access; SolEngine sets both. */
+    /** Circle to Search & Gemini CTS need Google bound as the active assistant with screen access; SolEngine repairs both. */
     fun ensureCtsAssistant(ctx: Context, why: String, toast: Boolean = false) {
+        val assistActions = setOf("circle_to_search", "gemini_cts")
+        fun usesAssist(pa: PressAction): Boolean =
+            pa.action(ctx) == PressAction.CTS ||
+                (pa.action(ctx) == PressAction.CUSTOM && pa.customAction(ctx)?.optString("type") in assistActions)
+        val routineUsesAssist = Routines.load(ctx).any { r ->
+            if (!r.optBoolean("on", true)) return@any false
+            val acts = r.optJSONArray("actions") ?: return@any false
+            (0 until acts.length()).any { acts.optJSONObject(it)?.optString("type") in assistActions }
+        }
         val wanted = ctsTouch(ctx) || ctsButton(ctx) || ctsNav(ctx) ||
-            DoublePress.action.action(ctx) == PressAction.CTS
+            usesAssist(DoublePress.action) || (holdAction(ctx) && usesAssist(PowerHold.action)) ||
+            routineUsesAssist
         if (!wanted || Shell.state() != Shell.State.READY) return
         val app = ctx.applicationContext
         Thread {
@@ -315,20 +345,176 @@ object Components {
         if (on || enabled(ctx, KEY_TEMP)) Shell.start(ctx, Shell.Kind.TEMP) else Shell.stop(ctx, Shell.Kind.TEMP)
     }
 
-    fun statusBarDaemonWanted(ctx: Context): Boolean = enabled(ctx, KEY_SB_LOCK)
+    fun statusBarDaemonWanted(ctx: Context): Boolean = enabled(ctx, KEY_SB_LOCK) || enabled(ctx, KEY_SB_HIDE)
 
     fun statusBarConfig(ctx: Context): String = JSONObject()
         .put("hideLock", enabled(ctx, KEY_SB_LOCK))
+        .put("hideAlways", enabled(ctx, KEY_SB_HIDE))
         .toString()
+
+    private fun syncStatusBarService(ctx: Context) {
+        if (statusBarDaemonWanted(ctx)) {
+            val s = Shell.service(Shell.Kind.STATUSBAR)
+            if (s != null) {
+                Thread { runCatching { s.configure(statusBarConfig(ctx)) } }.start()
+            } else {
+                Shell.start(ctx, Shell.Kind.STATUSBAR)
+            }
+        } else {
+            Thread { runCatching { Shell.stop(ctx, Shell.Kind.STATUSBAR) } }.start()
+        }
+    }
 
     fun setLockStatusBarHidden(ctx: Context, hide: Boolean) {
         prefs(ctx).edit().putBoolean(KEY_SB_LOCK, hide).commit()
         SolCubeService.sync(ctx)
-        if (hide) {
-            Shell.start(ctx, Shell.Kind.STATUSBAR)
-        } else {
-            Thread { runCatching { Shell.stop(ctx, Shell.Kind.STATUSBAR) } }.start()
+        Thread { syncCts(ctx) }.start()
+        syncStatusBarService(ctx)
+    }
+
+    fun setStatusBarHidden(ctx: Context, hide: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_SB_HIDE, hide).commit()
+        SolCubeService.sync(ctx)
+        syncStatusBarService(ctx)
+    }
+
+    /** Clears a stuck `KEY_SB_HIDE` if no enabled routine, profile, or button shortcut uses `hide_status_bar`. */
+    fun clearOrphanedStatusBarHide(ctx: Context) {
+        if (!enabled(ctx, KEY_SB_HIDE)) return
+        val inRoutine = Routines.load(ctx).any { r ->
+            if (!r.optBoolean("on", true)) return@any false
+            val a = r.optJSONArray("actions") ?: return@any false
+            (0 until a.length()).any { a.optJSONObject(it)?.optString("type") == "hide_status_bar" }
         }
+        if (inRoutine) return
+        val inProfile = Profiles.load(ctx).any { pr ->
+            if (!pr.optBoolean("on", true)) return@any false
+            val a = pr.optJSONArray("actions") ?: return@any false
+            (0 until a.length()).any { a.optJSONObject(it)?.optString("type") == "hide_status_bar" }
+        }
+        if (inProfile) return
+        val inPress = listOf(DoublePress.action, PowerHold.action).any { pa ->
+            pa.action(ctx) == PressAction.CUSTOM && pa.customAction(ctx)?.optString("type") == "hide_status_bar"
+        }
+        if (!inPress) setStatusBarHidden(ctx, false)
+    }
+
+    fun setLockFaceTipsHidden(ctx: Context, hide: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_HIDE_FACE_TIPS, hide).commit()
+        SolCubeService.sync(ctx)
+        Thread { syncCts(ctx) }.start()
+    }
+
+    /** True when `Settings.System.vivo_finger_type == 1` (notifications can overlap the FP icon area). */
+    fun notifOverFpEnabled(ctx: Context): Boolean = runCatching {
+        Settings.System.getInt(ctx.contentResolver, KEY_VIVO_FINGER_TYPE, 2) == 1
+    }.getOrDefault(false)
+
+    /**
+     * Writes `Settings.System.vivo_finger_type` via SolEngine (`content insert`, works on OriginOS 7).
+     * Saves the phone's original non-1 value (e.g. 2 or 3) before switching to 1 so turning it off restores it.
+     * Call off the main thread. Returns true if the read-back value matches the target.
+     */
+    fun setNotifOverFp(ctx: Context, on: Boolean): Boolean {
+        val app = ctx.applicationContext
+        val cur = runCatching { Settings.System.getInt(app.contentResolver, KEY_VIVO_FINGER_TYPE, 2) }.getOrDefault(2)
+        val target = if (on) {
+            if (cur > 0 && cur != 1) prefs(app).edit().putInt(KEY_FP_TYPE_ORIG, cur).apply()
+            1
+        } else {
+            prefs(app).getInt(KEY_FP_TYPE_ORIG, 2).let { if (it > 0 && it != 1) it else 2 }
+        }
+        val r = runCatching { Shell.oneShot(app, "put system $KEY_VIVO_FINGER_TYPE $target") }.getOrNull()
+        if (r != "ok") return false
+        val actual = runCatching { Settings.System.getInt(app.contentResolver, KEY_VIVO_FINGER_TYPE, -1) }.getOrDefault(-1)
+        val ok = actual == target
+        if (ok) AppLog.add(app, "Lock screen: notifications over fingerprint ${if (on) "on" else "off"} ($KEY_VIVO_FINGER_TYPE=$target)")
+        return ok
+    }
+
+    // ------------------------------------------------------------------ persistent custom DP (smallest width)
+
+    data class PendingDpConfirm(
+        val targetDp: Int,
+        val prevOverridden: Boolean,
+        val prevDpi: Int,
+        val expiresAt: Long,
+    )
+
+    @Volatile var pendingDpConfirm: PendingDpConfirm? = null
+        private set
+    private val dpHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var dpRevertRunnable: Runnable? = null
+
+    fun customDp(ctx: Context): Int = prefs(ctx).getInt(KEY_CUSTOM_DP, 0)
+
+    fun setCustomDp(ctx: Context, on: Boolean, dp: Int) {
+        val clamped = if (dp > 0) dp.coerceIn(CUSTOM_DP_MIN, CUSTOM_DP_MAX) else customDp(ctx)
+        prefs(ctx).edit()
+            .putBoolean(KEY_CUSTOM_DP_ON, on)
+            .apply { if (clamped in CUSTOM_DP_MIN..CUSTOM_DP_MAX) putInt(KEY_CUSTOM_DP, clamped) }
+            .commit()
+        SolCubeService.sync(ctx)
+    }
+
+    /** Re-applies the saved smallest width (dp) if enabled and not currently streaming 16:10. */
+    fun applyCustomDpIfWanted(ctx: Context, why: String) {
+        if (pendingDpConfirm != null) return
+        val dp = customDp(ctx)
+        if (!enabled(ctx, KEY_CUSTOM_DP_ON) || dp !in CUSTOM_DP_MIN..CUSTOM_DP_MAX) return
+        if (enabled(ctx, KEY_STREAM) || Shell.state() != Shell.State.READY) return
+        val app = ctx.applicationContext
+        Thread {
+            val r = runCatching { Shell.oneShot(app, "set-dp $dp") }.getOrNull().orEmpty()
+            if (r.startsWith("ok:")) {
+                AppLog.add(app, "Display scaling: kept $dp dp ($why)")
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /**
+     * Applies [targetDp] with a 10-second safety auto-revert timer stored in [Components] so it
+     * survives [MainActivity] recreating on density change. Call off the main thread.
+     */
+    fun beginDpChange(ctx: Context, targetDp: Int, prevOverridden: Boolean, prevDpi: Int): Boolean {
+        val app = ctx.applicationContext
+        val clamped = targetDp.coerceIn(CUSTOM_DP_MIN, CUSTOM_DP_MAX)
+        val res = runCatching { Shell.oneShot(app, "set-dp $clamped") }.getOrNull().orEmpty()
+        if (!res.startsWith("ok:") && res != "same") return false
+        if (res == "same") {
+            setCustomDp(app, true, clamped)
+            return true
+        }
+        val pending = PendingDpConfirm(clamped, prevOverridden, prevDpi, System.currentTimeMillis() + 10_000L)
+        pendingDpConfirm = pending
+        dpHandler.post {
+            dpRevertRunnable?.let { dpHandler.removeCallbacks(it) }
+            val r = Runnable { revertPendingDp(app) }
+            dpRevertRunnable = r
+            dpHandler.postDelayed(r, 10_000L)
+        }
+        return true
+    }
+
+    fun confirmPendingDp(ctx: Context): Int? {
+        val cur = pendingDpConfirm ?: return null
+        pendingDpConfirm = null
+        dpHandler.post { dpRevertRunnable?.let { dpHandler.removeCallbacks(it) }; dpRevertRunnable = null }
+        setCustomDp(ctx.applicationContext, true, cur.targetDp)
+        AppLog.add(ctx.applicationContext, "Display scaling: saved ${cur.targetDp} dp")
+        return cur.targetDp
+    }
+
+    fun revertPendingDp(ctx: Context) {
+        val cur = pendingDpConfirm ?: return
+        pendingDpConfirm = null
+        dpHandler.post { dpRevertRunnable?.let { dpHandler.removeCallbacks(it) }; dpRevertRunnable = null }
+        val app = ctx.applicationContext
+        Thread {
+            val cmd = if (cur.prevOverridden && cur.prevDpi > 0) "set-dpi ${cur.prevDpi}" else "reset-dp"
+            runCatching { Shell.oneShot(app, cmd) }
+            AppLog.add(app, "Display scaling: reverted (${cur.targetDp} dp not confirmed)")
+        }.apply { isDaemon = true }.start()
     }
 
     /** Starts whatever is enabled but not running (after a reboot, when SolEngine comes back, after a crash). */
@@ -346,6 +532,8 @@ object Components {
         if (enabled(ctx, Profiles.KEY)) Shell.start(ctx, Shell.Kind.PROFILES)
         if (enabled(ctx, KEY_TEMP) || enabled(ctx, KEY_FPS)) Shell.start(ctx, Shell.Kind.TEMP)
         if (enabled(ctx, KEY_STREAM)) Shell.start(ctx, Shell.Kind.STREAM)
-        if (enabled(ctx, KEY_SB_LOCK)) Shell.start(ctx, Shell.Kind.STATUSBAR)
+        clearOrphanedStatusBarHide(ctx)
+        if (statusBarDaemonWanted(ctx)) Shell.start(ctx, Shell.Kind.STATUSBAR)
+        applyCustomDpIfWanted(ctx, "reconcile")
     }
 }

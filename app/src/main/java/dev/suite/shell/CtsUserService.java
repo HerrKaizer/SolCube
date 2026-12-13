@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import dev.suite.ISolCubeService;
@@ -86,6 +89,16 @@ public class CtsUserService extends ISolCubeService.Stub {
             PowerKey.cts = btnCts;
             PowerKey.act = o.optBoolean("buttonAct", !btnCts);
             PowerKey.routine = o.optBoolean("buttonRoutine", false);
+            PowerKey.emergEnabled = o.optBoolean("emergEnabled", false);
+            boolean emergAct = o.optBoolean("emergActive", false);
+            PowerKey.emergActive = emergAct;
+            CtsListener.lockMaskActive = o.optBoolean("lockMask", false);
+            if (!emergAct) PowerKey.setBootAwake(false);
+            if (emergAct || EmergencyStealth.hasBackup()) {
+                Thread st = new Thread(() -> EmergencyStealth.sync(emergAct), "emerg-stealth-sync");
+                st.setDaemon(true);
+                st.start();
+            }
             apply(touch, o.optBoolean("button", true),
                     o.optLong("touchHold", 400), o.optLong("buttonHold", 350));
         } catch (Exception e) {
@@ -98,6 +111,7 @@ public class CtsUserService extends ISolCubeService.Stub {
         CtsListener.holdMs = clamp(touchHold);
         PowerKey.holdMs = clamp(buttonHold);
         CtsListener.touchEnabled = touch;
+        boolean needVolGrab = PowerKey.emergEnabled || PowerKey.emergActive;
         if (btn && !PowerKey.started) {
             // Event numbers and driver names vary across chipsets (Qualcomm: pmic_pwrkey/gpio-keys/pmic_resin;
             // MediaTek: mtk-pmic-keys/mtk-kpd) and boots: pick by advertised capabilities rather than fixed names.
@@ -113,16 +127,25 @@ public class CtsUserService extends ISolCubeService.Stub {
             } else {
                 java.util.List<InputDev> vols = findVolumeDevices(devs, pwr);
                 String[] volPaths = new String[vols.size()];
+                String dedicatedVolDown = null;
                 StringBuilder vs = new StringBuilder();
                 for (int i = 0; i < vols.size(); i++) {
                     InputDev vd = vols.get(i);
                     volPaths[i] = vd.path;
+                    if (dedicatedVolDown == null && vd.keys.size() == 1 && vd.keys.contains(PowerKey.KEY_VOLUMEDOWN)) {
+                        dedicatedVolDown = vd.path;
+                    }
                     if (vs.length() > 0) vs.append(", ");
                     vs.append(vd.path).append(" (").append(vd.name).append(')');
                 }
+                PowerKey.hasDedicatedVolDown = dedicatedVolDown != null;
+                String volDownGrabDev = needVolGrab ? dedicatedVolDown : null;
                 L.i("keys: power " + pwr.path + " (" + pwr.name + ", keys=" + pwr.keys + "), volume [" + vs + "]");
-                PowerKey.start(pwr.path, pwr.name, volPaths);
+                PowerKey.start(pwr.path, pwr.name, volDownGrabDev, volPaths);
             }
+        } else if (btn && PowerKey.started && PowerKey.hasDedicatedVolDown && needVolGrab != PowerKey.volDownGrabbed) {
+            L.i("emergency lock vol-down grab changed (" + PowerKey.volDownGrabbed + " -> " + needVolGrab + "): restarting listener");
+            System.exit(0);
         } else if (!btn && PowerKey.started) {
             L.i("button trigger off: exiting to release the power key (SolCube restarts the listener)");
             System.exit(0);
@@ -344,6 +367,32 @@ public class CtsUserService extends ISolCubeService.Stub {
         if (cmd != null && cmd.startsWith("test ")) {
             long ms = Long.parseLong(cmd.substring(5).trim());
             new Thread(() -> CtsListener.test(ms), "cts-test").start();
+            return "ok";
+        }
+        if ("boot_vibrate".equals(cmd)) {
+            Thread t = new Thread(Haptics::bootBuzz, "emerg-boot-vib");
+            t.setDaemon(true);
+            t.start();
+            return "ok";
+        }
+        if ("boot_awake on".equals(cmd)) {
+            PowerKey.setBootAwake(true);
+            return "ok";
+        }
+        if ("boot_awake off".equals(cmd)) {
+            PowerKey.setBootAwake(false);
+            return "ok";
+        }
+        if ("emerg_stealth on".equals(cmd)) {
+            Thread t = new Thread(EmergencyStealth::engage, "emerg-stealth-on");
+            t.setDaemon(true);
+            t.start();
+            return "ok";
+        }
+        if ("emerg_stealth off".equals(cmd)) {
+            Thread t = new Thread(EmergencyStealth::restore, "emerg-stealth-off");
+            t.setDaemon(true);
+            t.start();
             return "ok";
         }
         if ("power-cts".equals(cmd)) {   // double power press set to Circle to Search: ripple from the button

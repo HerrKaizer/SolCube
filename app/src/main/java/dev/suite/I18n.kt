@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.Context
@@ -24,8 +27,9 @@ object I18n {
     const val LANG_FR = "fr"
     const val LANG_IT = "it"
     const val LANG_ZH = "zh"
+    const val LANG_JA = "ja"
 
-    val SUPPORTED = listOf(LANG_EN, LANG_RU, LANG_PT, LANG_PL, LANG_ES, LANG_DE, LANG_FR, LANG_IT, LANG_ZH)
+    val SUPPORTED = listOf(LANG_EN, LANG_RU, LANG_PT, LANG_PL, LANG_ES, LANG_DE, LANG_FR, LANG_IT, LANG_ZH, LANG_JA)
 
     private const val PREF_UI = "ui"
     private const val KEY_LANG = "app_lang"
@@ -297,6 +301,28 @@ object I18n {
             yestWord = "昨天 ", doublePressPrompt = "双击电源键：",
             holdPowerPrompt = "亮屏长按电源键：",
         ),
+        LANG_JA to Grammar(
+            code = LANG_JA, whenWord = "条件：", doWord = "実行：", orWord = " または ", andWord = "・",
+            ifWord = "ただし ", afterWord = "", beforeWord = "",
+            secUnit = "秒", secWord = "秒", minUnit = "分", msUnit = "ms", fingersBadge = "本指",
+            openVerb = "開く", closeVerb = "閉じる", runVerb = "実行", launchVerb = "バックグラウンド起動",
+            launchBgSuffix = "", togglePrefix = "切り替え：", mediaPrefix = "メディア：", pillWord = "ピル",
+            useColonForActionValue = true,
+            activePrefix = "有効：", playingTogetherPrefix = "同時再生中：",
+            activeCountPrefix = "件有効", enabledCountPrefix = "件オン", runningVerbPrefix = "実行中",
+            keepCountPrefix = "残す ", afterPrefix = "後：", beforePrefix = "前：",
+            updateAvailPrefix = "アップデートあり：", notAvailWith = "利用不可：",
+            notRecognisedPrefix = "未認識 · ", closestPrefix = "最も近い：",
+            runsPrefix = "実行：", batteryLabel = "バッテリー", tempLabel = "温度",
+            wifiAnyLabel = "任意の Wi-Fi に接続中", wifiNotAnyLabel = "Wi-Fi 未接続",
+            wifiOnPrefix = "接続中：", wifiNotOnPrefix = "未接続：",
+            btAnyLabel = "任意の Bluetooth 接続中", btNoneLabel = "Bluetooth 未接続",
+            btConnSuffix = "接続済み", btDiscSuffix = "切断",
+            appInPrefix = "使用中：", appNotInPrefix = "未使用：", appEmptyCond = "現在のアプリ",
+            gesturePrefix = "ジェスチャー", gestureNone = "ジェスチャー（未選択）", customGestureName = "カスタムジェスチャー",
+            yestWord = "昨日 ", doublePressPrompt = "電源ボタン2回押し：",
+            holdPowerPrompt = "電源ボタン長押し（画面オン時）：",
+        ),
     )
 
     fun g(): Grammar = GRAMMARS[activeLang] ?: EN_GRAMMAR
@@ -367,6 +393,7 @@ object I18n {
         LANG_FR -> "Français"
         LANG_IT -> "Italiano"
         LANG_ZH -> "中文"
+        LANG_JA -> "日本語"
         else -> t("System")
     }
 
@@ -388,10 +415,18 @@ object I18n {
             sb.setSpan(ForegroundColorSpan(accentColor), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         appendAccent(gr.whenWord)
-        val afterWhen = if (gr.code == LANG_ZH && whenClause.firstOrNull()?.let { it.code >= 0x4E00 } == true) "" else " "
-        val beforeDo = if (gr.code == LANG_ZH) "，" else ", "
-        val afterDo = if (gr.code == LANG_ZH) "" else " "
-        val endPunct = if (gr.code == LANG_ZH) "。" else "."
+        val afterWhen = when {
+            gr.code == LANG_JA -> ""
+            gr.code == LANG_ZH && whenClause.firstOrNull()?.let { it.code >= 0x4E00 } == true -> ""
+            else -> " "
+        }
+        val beforeDo = when (gr.code) {
+            LANG_ZH -> "，"
+            LANG_JA -> "、"
+            else -> ", "
+        }
+        val afterDo = if (gr.code == LANG_ZH || gr.code == LANG_JA) "" else " "
+        val endPunct = if (gr.code == LANG_ZH || gr.code == LANG_JA) "。" else "."
         sb.append(afterWhen).append(whenClause).append(beforeDo)
         appendAccent(gr.doWord)
         sb.append(afterDo).append(doClause).append(endPunct)
@@ -425,7 +460,11 @@ object I18n {
             "ring:vibrate" -> translatePhrase("turn vibrate mode on or off", gr.code)
             "custom" -> customDesc ?: translatePhrase("run the action picked below", gr.code)
             else -> if (!targetName.isNullOrEmpty()) {
-                if (gr.code == LANG_DE) "$targetName öffnen" else "${gr.openVerb} $targetName"
+                when (gr.code) {
+                    LANG_DE -> "$targetName öffnen"
+                    LANG_JA -> "${targetName}を開く"
+                    else -> "${gr.openVerb} $targetName"
+                }
             } else {
                 translatePhrase("open the app picked below", gr.code)
             }
@@ -458,6 +497,7 @@ object I18n {
         LANG_FR -> "« $s »"
         LANG_PL -> "„$s”"
         LANG_DE -> "„$s“"
+        LANG_JA -> "「$s」"
         else -> "“$s”"
     }
 
@@ -466,6 +506,14 @@ object I18n {
         if (l == LANG_EN || en.isBlank()) return en
         exactMap[en]?.let { return it }
         return translateDynamic(en, l)
+    }
+
+    /** Context-disambiguated lookup when one English phrase has two translations (e.g. noun vs. verb). */
+    fun t(key: String, enFallback: String): String {
+        val l = activeLang
+        if (l == LANG_EN || key.isBlank()) return enFallback
+        exactMap[key]?.let { return it }
+        return enFallback
     }
 
     // ------------------------------------------------------------------ dynamic & compound strings
@@ -544,6 +592,7 @@ object I18n {
                 LANG_FR -> "$rOn/$rAll routines · $pOn/$pAll profils"
                 LANG_IT -> "$rOn/$rAll routine · $pOn/$pAll profili"
                 LANG_ZH -> "$rOn/$rAll 个场景 · $pOn/$pAll 个配置"
+                LANG_JA -> "ルーチン $rOn/$rAll · プロファイル $pOn/$pAll"
                 else -> "$rOn/$rAll routines · $pOn/$pAll profiles"
             }
             return if (act.isEmpty()) base else "$base · ${gr.activePrefix}$act"
@@ -560,6 +609,7 @@ object I18n {
                 LANG_FR -> "Mix · "
                 LANG_IT -> "Mix · "
                 LANG_ZH -> "混音 · "
+                LANG_JA -> "ミキサー · "
                 else -> "Mixing · "
             }
             val volWord = when (lang) {
@@ -570,6 +620,7 @@ object I18n {
                 LANG_FR -> "Volume : "
                 LANG_PT, LANG_IT -> "Volume "
                 LANG_ZH -> "音量 "
+                LANG_JA -> "音量 "
                 else -> "Volume "
             }
             return (if (mix) mixTag else "") + "$volWord$pct%"
@@ -585,6 +636,7 @@ object I18n {
                 LANG_FR -> "$n " + if (n == 1) "geste actif" else "gestes actifs"
                 LANG_IT -> "$n " + if (n == 1) "gesto attivo" else "gesti attivi"
                 LANG_ZH -> "已激活 $n 个手势"
+                LANG_JA -> "ジェスチャー $n 件有効"
                 else -> s
             }
         }
@@ -599,6 +651,7 @@ object I18n {
                 LANG_FR -> "Détection de $n " + if (n == 1) "geste" else "gestes"
                 LANG_IT -> "Rilevamento di $n " + if (n == 1) "gesto" else "gesti"
                 LANG_ZH -> "正在监测 $n 个手势"
+                LANG_JA -> "$n 件のジェスチャーを待機中"
                 else -> s
             }
         }
@@ -613,6 +666,7 @@ object I18n {
                 LANG_FR -> "En pause dans $n " + (if (n == 1) "app" else "apps") + " · touchez pour retirer"
                 LANG_IT -> "In pausa su $n app · tocca per rimuovere"
                 LANG_ZH -> "已在 $n 个应用中暂停 · 点击移出"
+                LANG_JA -> "$n 個のアプリで一時停止中 · タップして解除"
                 else -> s
             }
         }
@@ -628,6 +682,7 @@ object I18n {
                 LANG_FR -> if (n == 1) "1 sélectionnée" else "$nStr sélectionnées"
                 LANG_IT -> if (n == 1) "1 selezionata" else "$nStr selezionate"
                 LANG_ZH -> "已选 $nStr 个"
+                LANG_JA -> "$nStr 件選択済み"
                 else -> s
             }
         }
@@ -641,6 +696,7 @@ object I18n {
                 LANG_DE -> if (n == 1) "1 App" else "$nStr Apps"
                 LANG_IT -> "$nStr app"
                 LANG_ZH -> "$nStr 个应用"
+                LANG_JA -> "$nStr 個のアプリ"
                 else -> "$nStr apps"
             }
         }
@@ -655,6 +711,7 @@ object I18n {
                 LANG_FR -> if (n == 1) "1 réseau" else "$nStr réseaux"
                 LANG_IT -> if (n == 1) "1 rete" else "$nStr reti"
                 LANG_ZH -> "$nStr 个网络"
+                LANG_JA -> "$nStr 件のネットワーク"
                 else -> s
             }
         }
@@ -668,6 +725,7 @@ object I18n {
                 LANG_DE -> "$nStr Ger."
                 LANG_FR -> "$nStr pér."
                 LANG_ZH -> "$nStr 个设备"
+                LANG_JA -> "$nStr 台のデバイス"
                 else -> s
             }
         }
@@ -682,6 +740,7 @@ object I18n {
                 LANG_FR -> "Maintien $ms ms"
                 LANG_IT -> "Pressione $ms ms"
                 LANG_ZH -> "长按 $ms 毫秒"
+                LANG_JA -> "長押し $ms ms"
                 else -> s
             }
         }
@@ -696,6 +755,7 @@ object I18n {
                 LANG_FR -> "Délai entre appuis : $ms ms"
                 LANG_IT -> "Intervallo tra tocchi: $ms ms"
                 LANG_ZH -> "连击间隔时间：$ms 毫秒"
+                LANG_JA -> "2回押しの間隔：$ms ms"
                 else -> s
             }
         }
@@ -711,6 +771,7 @@ object I18n {
                 LANG_FR -> "Pendant $v $unit"
                 LANG_IT -> "Per $v $unit"
                 LANG_ZH -> "持续 $v $unit"
+                LANG_JA -> "${v}${unit}間"
                 else -> s
             }
         }
@@ -725,6 +786,7 @@ object I18n {
                 LANG_FR -> "Vérifier toutes les $n min"
                 LANG_IT -> "Controlla ogni $n min"
                 LANG_ZH -> "每 $n 分钟检查"
+                LANG_JA -> "${n}分ごとに確認"
                 else -> s
             }
         }
@@ -739,6 +801,7 @@ object I18n {
                 LANG_FR -> "Éteint pendant $n min"
                 LANG_IT -> "Spento per $n min"
                 LANG_ZH -> "熄屏已达 $n 分钟"
+                LANG_JA -> "画面オフ ${n}分"
                 else -> s
             }
         }
@@ -753,6 +816,7 @@ object I18n {
                 LANG_FR -> "Niveau : $p%"
                 LANG_IT -> "Livello: $p%"
                 LANG_ZH -> "电量：$p%"
+                LANG_JA -> "残量：$p%"
                 else -> s
             }
         }
@@ -767,6 +831,7 @@ object I18n {
                 LANG_FR -> "$v °C ou plus"
                 LANG_IT -> "Da $v °C o oltre"
                 LANG_ZH -> "达到或高于 $v °C"
+                LANG_JA -> "$v °C 以上"
                 else -> s
             }
         }
@@ -781,6 +846,7 @@ object I18n {
                 LANG_FR -> "$v °C ou moins"
                 LANG_IT -> "$v °C o meno"
                 LANG_ZH -> "降至或低于 $v °C"
+                LANG_JA -> "$v °C 以下"
                 else -> s
             }
         }
@@ -797,6 +863,7 @@ object I18n {
                 LANG_FR -> if (n == 1) "1 actif" else "$nStr actifs"
                 LANG_IT -> if (n == 1) "1 attivo" else "$nStr attivi"
                 LANG_ZH -> "$nStr 个已激活"
+                LANG_JA -> "${nStr}件有効"
                 else -> "$nStr ${gr.activeCountPrefix}"
             }
         }
@@ -811,6 +878,7 @@ object I18n {
                 LANG_FR -> if (n == 1) "1 activé" else "$nStr activés"
                 LANG_IT -> if (n == 1) "1 attivato" else "$nStr attivati"
                 LANG_ZH -> "$nStr 个已启用"
+                LANG_JA -> "${nStr}件オン"
                 else -> "$nStr ${gr.enabledCountPrefix}"
             }
         }
@@ -825,13 +893,26 @@ object I18n {
                 LANG_FR -> "$a/$b actifs"
                 LANG_IT -> "$a/$b attivi"
                 LANG_ZH -> "运行中 $a/$b"
+                LANG_JA -> "実行中 $a/$b"
                 else -> s
             }
         }
         rxRunningNamed.matchEntire(s)?.let { m -> return "${gr.runningVerbPrefix} ${quote(m.groupValues[1], lang)}" }
-        rxKeepN.matchEntire(s)?.let { m -> return gr.keepCountPrefix + m.groupValues[1] }
-        rxAfter.matchEntire(s)?.let { m -> return if (lang == LANG_ZH) "${m.groupValues[1]} 之后" else gr.afterPrefix + m.groupValues[1] }
-        rxBefore.matchEntire(s)?.let { m -> return if (lang == LANG_ZH) "${m.groupValues[1]} 之前" else gr.beforePrefix + m.groupValues[1] }
+        rxKeepN.matchEntire(s)?.let { m -> return if (lang == LANG_JA) "${m.groupValues[1]}個残す" else gr.keepCountPrefix + m.groupValues[1] }
+        rxAfter.matchEntire(s)?.let { m ->
+            return when (lang) {
+                LANG_ZH -> "${m.groupValues[1]} 之后"
+                LANG_JA -> "${m.groupValues[1]} の後"
+                else -> gr.afterPrefix + m.groupValues[1]
+            }
+        }
+        rxBefore.matchEntire(s)?.let { m ->
+            return when (lang) {
+                LANG_ZH -> "${m.groupValues[1]} 之前"
+                LANG_JA -> "${m.groupValues[1]} の前"
+                else -> gr.beforePrefix + m.groupValues[1]
+            }
+        }
         rxFingersBadge.matchEntire(s)?.let { m -> return m.groupValues[1] + gr.fingersBadge }
         rxUpdateAvail.matchEntire(s)?.let { m -> return gr.updateAvailPrefix + m.groupValues[1] }
         rxDeleteQuote.matchEntire(s)?.let { m ->
@@ -845,6 +926,7 @@ object I18n {
                 LANG_FR -> "Supprimer $v ?"
                 LANG_IT -> "Eliminare $v?"
                 LANG_ZH -> "删除 $v？"
+                LANG_JA -> "${v}を削除しますか？"
                 else -> s
             }
         }
@@ -858,6 +940,7 @@ object I18n {
                 LANG_FR -> "Modifier $v"
                 LANG_IT -> "Modifica $v"
                 LANG_ZH -> "编辑 $v"
+                LANG_JA -> "${v}を編集"
                 else -> s
             }
         }
@@ -872,6 +955,7 @@ object I18n {
                 LANG_FR -> "Retirer $v de la liste ?"
                 LANG_IT -> "Rimuovere $v dalla lista?"
                 LANG_ZH -> "从列表中移除 $v？"
+                LANG_JA -> "${v}をリストから削除しますか？"
                 else -> s
             }
         }
@@ -886,6 +970,7 @@ object I18n {
                 LANG_FR -> "Oublier mes tracés ($n)"
                 LANG_IT -> "Dimentica i miei disegni ($n)"
                 LANG_ZH -> "清除我的手势样本 ($n)"
+                LANG_JA -> "登録したジェスチャーを消去 ($n)"
                 else -> s
             }
         }
@@ -901,6 +986,7 @@ object I18n {
                 LANG_FR -> " (désactivée)"
                 LANG_IT -> " (spenta)"
                 LANG_ZH -> "（已关闭）"
+                LANG_JA -> "（オフ）"
                 else -> " (turned off)"
             }
             return gr.runsPrefix + list + offTag
@@ -917,6 +1003,7 @@ object I18n {
                 LANG_FR -> "Rien d'assigné avec $v pour l'instant"
                 LANG_IT -> "Nulla assegnato con $v ancora"
                 LANG_ZH -> "$v 尚未绑定任何动作"
+                LANG_JA -> "${v}にはまだ何も割り当てられていません"
                 else -> s
             }
         }
@@ -933,6 +1020,7 @@ object I18n {
                 LANG_FR -> " · puis "
                 LANG_IT -> " · poi "
                 LANG_ZH -> " · 其次 "
+                LANG_JA -> " · 次に "
                 else -> " · then "
             }
             return gr.closestPrefix + first + if (second.isEmpty()) "" else "$thenWord$second"
@@ -948,6 +1036,7 @@ object I18n {
                 LANG_FR -> "CPU · GPU · Batterie °C" + (if (hasLoad) " + charge CPU · GPU" else "") + " — glisser pour déplacer, maintenir 1 s pour désactiver"
                 LANG_IT -> "CPU · GPU · Batteria °C" + (if (hasLoad) " + carico CPU · GPU" else "") + " — trascina per spostare, tieni 1 s per disattivare"
                 LANG_ZH -> "CPU · GPU · 电池 °C" + (if (hasLoad) " + CPU · GPU 负载" else "") + " — 可拖动，长按 1 秒关闭"
+                LANG_JA -> "CPU · GPU · バッテリー °C" + (if (hasLoad) " + CPU · GPU 負荷" else "") + " — ドラッグで移動、1秒長押しでオフ"
                 else -> s
             }
         }
@@ -963,6 +1052,7 @@ object I18n {
                 LANG_FR -> if (n == 1) "Relancer 1 app" else "Relancer $nStr apps"
                 LANG_IT -> "Riapri $nStr app"
                 LANG_ZH -> "唤醒 $nStr 个应用"
+                LANG_JA -> "${nStr}個のアプリを再起動"
                 else -> s
             }
         }
@@ -978,6 +1068,7 @@ object I18n {
                 LANG_FR -> if (n == 1) "Fermer 1 app" else "Fermer $nStr apps"
                 LANG_IT -> "Chiudi $nStr app"
                 LANG_ZH -> "关闭 $nStr 个应用"
+                LANG_JA -> "${nStr}個のアプリを閉じる"
                 else -> s
             }
         }
@@ -992,6 +1083,7 @@ object I18n {
                 LANG_FR -> "Tout fermer (garder $n)"
                 LANG_IT -> "Chiudi tutto (tieni $n)"
                 LANG_ZH -> "关闭全部（保留 $n 个）"
+                LANG_JA -> "すべて閉じる（${n}個残す）"
                 else -> s
             }
         }
@@ -1007,6 +1099,7 @@ object I18n {
                 LANG_FR -> if (n == 1) "Ouvrir 1 en arrière-plan" else "Ouvrir $nStr en arrière-plan"
                 LANG_IT -> "Avvia $nStr in background"
                 LANG_ZH -> "后台启动 $nStr 个应用"
+                LANG_JA -> "${nStr}個のアプリをバックグラウンド起動"
                 else -> s
             }
         }
@@ -1022,6 +1115,7 @@ object I18n {
                 LANG_FR -> "SolCube $v est la dernière version."
                 LANG_IT -> "SolCube $v è l'ultima versione."
                 LANG_ZH -> "SolCube $v 已是最新版本。"
+                LANG_JA -> "SolCube $v は最新バージョンです。"
                 else -> s
             }
         }
@@ -1037,6 +1131,7 @@ object I18n {
                 LANG_FR -> "Ouvre actuellement $app."
                 LANG_IT -> "Al momento apre $app."
                 LANG_ZH -> "当前关联应用：$app。"
+                LANG_JA -> "現在の設定先：$app。"
                 else -> s
             }
         }
@@ -1051,6 +1146,7 @@ object I18n {
                 LANG_FR -> "Tracé $cur sur $total"
                 LANG_IT -> "Disegno $cur di $total"
                 LANG_ZH -> "第 $cur / $total 次绘制"
+                LANG_JA -> "描画 $cur / $total"
                 else -> s
             }
         }
@@ -1065,6 +1161,7 @@ object I18n {
                 LANG_FR -> "Terminé — $total tracés"
                 LANG_IT -> "Fatto — $total disegni"
                 LANG_ZH -> "完成 — 已录制 $total 次"
+                LANG_JA -> "完了 — ${total}回記録"
                 else -> s
             }
         }
@@ -1079,6 +1176,7 @@ object I18n {
                 LANG_FR -> "Un geste nommé « $name » existe déjà"
                 LANG_IT -> "Esiste già un gesto chiamato “$name”"
                 LANG_ZH -> "已存在名为“$name”的手势"
+                LANG_JA -> "「$name」というジェスチャーはすでに存在します"
                 else -> s
             }
         }
@@ -1093,6 +1191,7 @@ object I18n {
                 LANG_FR -> "Apprendre « $name »"
                 LANG_IT -> "Insegna “$name”"
                 LANG_ZH -> "学习“$name”手势"
+                LANG_JA -> "「$name」を学習"
                 else -> s
             }
         }
@@ -1107,6 +1206,7 @@ object I18n {
                 LANG_FR -> "Tracez « $name » à votre façon, $need fois. SolCube les conserve avec le modèle de base."
                 LANG_IT -> "Disegna “$name” a modo tuo $need volte. SolCube li salva insieme a quello predefinito."
                 LANG_ZH -> "按您的习惯绘制 $need 次“$name”。SolCube 会将其与默认模板一起保存。"
+                LANG_JA -> "「$name」をご自身の描き方で${need}回描いてください。標準パターンとあわせて保存されます。"
                 else -> s
             }
         }
@@ -1121,6 +1221,7 @@ object I18n {
                 LANG_FR -> "Note : cela ressemble davantage à « $other » ($pct %). Risque de confusion."
                 LANG_IT -> "Nota: assomiglia di più a “$other” ($pct%). Potrebbero confondersi."
                 LANG_ZH -> "提示：这更像是“$other”（相似度 $pct%），可能会发生混淆。"
+                LANG_JA -> "メモ：「$other」に近いです（$pct%）。誤認識する可能性があります。"
                 else -> s
             }
         }
@@ -1135,6 +1236,7 @@ object I18n {
                 LANG_FR -> "Attention : très proche de « $other » ($pct %), risque de confusion. Recommencez ou enregistrez quand même."
                 LANG_IT -> "Attenzione: molto simile a “$other” ($pct%), potrebbero confondersi. Ricomincia o salva comunque."
                 LANG_ZH -> "注意：此图形与“$other”非常相似（$pct%），可能混淆。可重画或直接保存。"
+                LANG_JA -> "注意：「$other」に非常によく似ています（類似度 $pct%）。誤認識する恐れがあります。描き直すか、このまま保存してください。"
                 else -> s
             }
         }
@@ -1149,6 +1251,7 @@ object I18n {
                 LANG_FR -> "« $name » est déjà utilisé avec $how ($cards). Un geste ne sert qu'une carte à la fois."
                 LANG_IT -> "“$name” è già usato con $how ($cards). Un gesto vale per una sola scheda alla volta."
                 LANG_ZH -> "“$name”已绑定到$how（$cards）。同一手势只能分配给一张卡片。"
+                LANG_JA -> "「$name」はすでに${how}（$cards）で使用されています。1つのジェスチャーは1つのカードにのみ割り当てられます。"
                 else -> s
             }
         }
@@ -1163,6 +1266,7 @@ object I18n {
                 LANG_FR -> "Impossible de capturer le focus audio : $err"
                 LANG_IT -> "Impossibile ottenere il focus audio: $err"
                 LANG_ZH -> "无法接管音频焦点：$err"
+                LANG_JA -> "オーディオフォーカスを取得できませんでした：$err"
                 else -> s
             }
         }
@@ -1177,6 +1281,7 @@ object I18n {
                 LANG_FR -> "Luminosité $p %"
                 LANG_IT -> "Luminosità $p%"
                 LANG_ZH -> "亮度 $p%"
+                LANG_JA -> "明るさ $p%"
                 else -> s
             }
         }
@@ -1191,6 +1296,7 @@ object I18n {
                 LANG_FR -> "Opacité du fond : $p %"
                 LANG_IT -> "Opacità sfondo: $p%"
                 LANG_ZH -> "背景不透明度：$p%"
+                LANG_JA -> "背景の不透明度：$p%"
                 else -> s
             }
         }
@@ -1205,6 +1311,7 @@ object I18n {
                 LANG_FR -> "Taille : $p %"
                 LANG_IT -> "Dimensione: $p%"
                 LANG_ZH -> "大小：$p%"
+                LANG_JA -> "サイズ：$p%"
                 else -> s
             }
         }
@@ -1222,6 +1329,7 @@ object I18n {
                 LANG_FR -> "Vous avez la version $cur.\n\n$notes\n\nInstallez le nouvel APK par-dessus — vos réglages seront conservés."
                 LANG_IT -> "Hai la versione $cur.\n\n$notes\n\nInstalla il nuovo APK sopra questo — le impostazioni restano."
                 LANG_ZH -> "当前版本：$cur。\n\n$notes\n\n直接覆盖安装新 APK 即可，所有设置都会保留。"
+                LANG_JA -> "現在のバージョン：$cur。\n\n$notes\n\n新しい APK をそのまま上書きインストールしてください。設定はすべて保持されます。"
                 else -> s
             }
         }
@@ -1235,7 +1343,10 @@ object I18n {
                     "Hold the power button (screen on)" -> gr.holdPowerPrompt
                     else -> null
                 }
-                if (tHead != null) return "$tHead${translatePhrase(act, lang)}."
+                if (tHead != null) {
+                    val end = if (lang == LANG_ZH || lang == LANG_JA) "。" else "."
+                    return "$tHead${translatePhrase(act, lang)}$end"
+                }
             }
         }
         if ("  →  " in s) {
@@ -1264,6 +1375,7 @@ object I18n {
                 LANG_FR -> "ouvrir Circle to Search"
                 LANG_IT -> "aprire Circle to Search"
                 LANG_ZH -> "打开即圈即搜"
+                LANG_JA -> "かこって検索を開く"
                 else -> phrase
             }
             "go Ring → Vibrate → Silent" -> t("Ring › Vibrate › Silent")
@@ -1278,6 +1390,7 @@ object I18n {
                 LANG_FR -> "ouvrir l'app choisie"
                 LANG_IT -> "aprire l'app scelta"
                 LANG_ZH -> "打开下方所选应用"
+                LANG_JA -> "下で選んだアプリを開く"
                 else -> phrase
             }
             "run the action picked below" -> when (lang) {
@@ -1289,13 +1402,15 @@ object I18n {
                 LANG_FR -> "exécuter l'action choisie"
                 LANG_IT -> "eseguire l'azione scelta"
                 LANG_ZH -> "执行下方所选动作"
+                LANG_JA -> "下で選んだアクションを実行"
                 else -> phrase
             }
             else -> null
         }
         if (exact != null) return exact
         if (phrase.startsWith("open ")) {
-            return "${g().openVerb} ${phrase.removePrefix("open ")}"
+            val target = phrase.removePrefix("open ")
+            return if (lang == LANG_JA) "${target}を開く" else "${g().openVerb} $target"
         }
         return phrase
     }

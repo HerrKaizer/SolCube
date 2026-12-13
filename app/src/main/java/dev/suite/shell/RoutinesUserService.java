@@ -1,5 +1,10 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
@@ -8,15 +13,23 @@ import android.database.ContentObserver;
 import android.hardware.display.DisplayManager;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.os.WorkSource;
 import android.view.Display;
 import android.view.Surface;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import dev.suite.ISolCubeService;
@@ -35,6 +48,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -63,6 +77,18 @@ public class RoutinesUserService extends ISolCubeService.Stub {
     private long lastScanRequest;
     private volatile String error = "";
     private volatile boolean dndEvents, unlockEvents;
+    private PowerManager.WakeLock wakeLock;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback wifiCallback;
+    private AlarmManager alarmManager;
+    private Method alarmSetImpl;
+    private boolean alarmSetImplChecked;
+    private int alarmAllowWhileIdleFlags = 1 | 4;   // FLAG_STANDALONE | FLAG_ALLOW_WHILE_IDLE
+    private long scheduledAlarmWallMs = 0L;
+    private volatile boolean needWifiNet = false;
+    private final AlarmManager.OnAlarmListener alarmListener =
+            () -> runWithWakeLock(() -> { scheduledAlarmWallMs = 0L; evaluate("alarm"); });
+    private final Map<String, String> routineSig = new HashMap<>();
 
     public RoutinesUserService() { this(null); }
 
@@ -76,6 +102,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         try {
             ctx = MixUserService.shellContext(given);
             ShellActions.initContext(ctx);
+            initWakeLock();
             listen();
         } catch (Throwable t) {
             L.e("DND observer unavailable, checking it every 1.5 s instead", t);
@@ -93,12 +120,47 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         }
     };
 
+    private void initWakeLock() {
+        if (ctx == null) return;
+        try {
+            PowerManager pmSvc = ctx.getSystemService(PowerManager.class);
+            if (pmSvc != null) {
+                wakeLock = pmSvc.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolCube:routines");
+                wakeLock.setReferenceCounted(false);
+            }
+        } catch (Throwable t) {
+            L.e("wakeLock unavailable", t);
+        }
+    }
+
+    private void runWithWakeLock(Runnable r) {
+        PowerManager.WakeLock wl = wakeLock;
+        boolean acquired = false;
+        if (wl != null) {
+            try {
+                wl.acquire(15_000L);
+                acquired = true;
+            } catch (Throwable ignored) {}
+        }
+        try {
+            r.run();
+        } finally {
+            if (acquired) {
+                try {
+                    if (wl.isHeld()) wl.release();
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     private boolean observe(String table, String key, String event) {
         try {
             ContentObserver o = new ContentObserver(h) {
                 @Override public void onChange(boolean self) {
-                    if ("dnd".equals(event)) dndEvents = true;
-                    evaluate(event);
+                    runWithWakeLock(() -> {
+                        if ("dnd".equals(event)) dndEvents = true;
+                        evaluate(event);
+                    });
                 }
             };
             ctx.getContentResolver().registerContentObserver(Uri.parse("content://settings/" + table + "/" + key), false, o);
@@ -108,7 +170,113 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         }
     }
 
+    private void registerWifiCallback() {
+        if (ctx == null || wifiCallback != null) return;
+        try {
+            ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
+            if (cm == null) return;
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    if (needWifiNet) runWithWakeLock(() -> evaluate("wifi_net"));
+                }
+
+                @Override public void onLost(Network network) {
+                    if (needWifiNet) runWithWakeLock(() -> evaluate("wifi_net"));
+                }
+            };
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build();
+            cm.registerNetworkCallback(req, cb, h);
+            connectivityManager = cm;
+            wifiCallback = cb;
+            L.i("watching Wi-Fi network events");
+        } catch (Throwable t) {
+            L.e("Wi-Fi network callback unavailable", t);
+        }
+    }
+
+    private void setAlarmWhileIdle(long triggerElapsed) {
+        if (!alarmSetImplChecked) {
+            alarmSetImplChecked = true;
+            try {
+                int standalone = 1, allowIdle = 4;
+                try {
+                    Field fs = AlarmManager.class.getDeclaredField("FLAG_STANDALONE");
+                    fs.setAccessible(true);
+                    standalone = fs.getInt(null);
+                } catch (Throwable ignored) {}
+                try {
+                    Field fa = AlarmManager.class.getDeclaredField("FLAG_ALLOW_WHILE_IDLE");
+                    fa.setAccessible(true);
+                    allowIdle = fa.getInt(null);
+                } catch (Throwable ignored) {}
+                alarmAllowWhileIdleFlags = standalone | allowIdle;
+                Method foundHandler = null, foundExec = null;
+                for (Method m : AlarmManager.class.getDeclaredMethods()) {
+                    if (!"setImpl".equals(m.getName()) || m.getParameterCount() != 11) continue;
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p[0] == int.class && p[1] == long.class && p[2] == long.class && p[3] == long.class
+                            && p[4] == int.class && p[5] == PendingIntent.class
+                            && p[6] == AlarmManager.OnAlarmListener.class && p[7] == String.class
+                            && p[9] == WorkSource.class && p[10] == AlarmManager.AlarmClockInfo.class) {
+                        if (p[8] == Handler.class) { foundHandler = m; break; }
+                        if (p[8] == Executor.class) { foundExec = m; }
+                    }
+                }
+                Method chosen = foundHandler != null ? foundHandler : foundExec;
+                if (chosen != null) {
+                    chosen.setAccessible(true);
+                    alarmSetImpl = chosen;
+                }
+            } catch (Throwable t) {
+                L.e("allow-while-idle alarm lookup failed", t);
+            }
+        }
+        if (alarmSetImpl != null) {
+            try {
+                Object target = alarmSetImpl.getParameterTypes()[8] == Executor.class
+                        ? (Executor) h::post
+                        : h;
+                alarmSetImpl.invoke(alarmManager, AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        triggerElapsed, 0L, 0L, alarmAllowWhileIdleFlags,
+                        null, alarmListener, "SolCube.rt", target, null, null);
+                return;
+            } catch (Throwable t) {
+                L.e("allow-while-idle alarm unavailable, falling back to setExact", t);
+                alarmSetImpl = null;
+            }
+        }
+        alarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerElapsed, "SolCube.rt", alarmListener, h);
+    }
+
+    private void scheduleNextAlarm(long targetWallMs, long now) {
+        if (alarmManager == null && ctx != null) {
+            try { alarmManager = ctx.getSystemService(AlarmManager.class); } catch (Throwable ignored) {}
+        }
+        if (alarmManager == null) return;
+        if (targetWallMs == Long.MAX_VALUE) {
+            if (scheduledAlarmWallMs != 0L) {
+                try { alarmManager.cancel(alarmListener); } catch (Throwable ignored) {}
+                scheduledAlarmWallMs = 0L;
+            }
+            return;
+        }
+        if (scheduledAlarmWallMs > now && Math.abs(scheduledAlarmWallMs - targetWallMs) < 2_000L) return;
+        try { alarmManager.cancel(alarmListener); } catch (Throwable ignored) {}
+        long delayMs = Math.max(1_000L, targetWallMs - now);
+        long triggerElapsed = SystemClock.elapsedRealtime() + delayMs;
+        try {
+            setAlarmWhileIdle(triggerElapsed);
+            scheduledAlarmWallMs = now + delayMs;
+        } catch (Throwable t) {
+            scheduledAlarmWallMs = 0L;
+            L.e("schedule alarm failed", t);
+        }
+    }
+
     private void listen() {
+        registerWifiCallback();
         if (!observe("global", "zen_mode", "dnd")) {
             observing = false;
             L.i("settings observer unavailable, using in-process polling");
@@ -353,7 +521,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
     /** Per-pass cache so system state is queried at most once per evaluation. */
     private final class Snapshot {
         String connected;
-        Set<String> nearby;
+        Map<String, Double> nearbyAge;
         BatteryInfo battery;
         Set<String> connectedBt;
         Boolean headphones, mediaPlaying, inCall, darkMode, landscape, interactive, locked;
@@ -368,15 +536,34 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         }
 
         Set<String> nearby() {
-            if (nearby == null) {
-                nearby = new HashSet<>();
+            if (nearbyAge == null) {
+                nearbyAge = new HashMap<>();
                 Pattern p = Pattern.compile("^\\s*[0-9a-fA-F:]{17}\\s+\\d+\\s+\\S+\\s+([\\d.]+)\\s+(.*?)\\s+\\[");
                 for (String line : SysSettings.exec("cmd", "wifi", "list-scan-results").split("\n")) {
                     Matcher m = p.matcher(line);
-                    if (m.find() && Double.parseDouble(m.group(1)) < 180) nearby.add(m.group(2));
+                    if (m.find()) {
+                        try {
+                            double age = Double.parseDouble(m.group(1));
+                            if (age < 180) {
+                                String ssid = m.group(2);
+                                Double cur = nearbyAge.get(ssid);
+                                if (cur == null || age < cur) nearbyAge.put(ssid, age);
+                            }
+                        } catch (NumberFormatException ignored) {}
+                    }
                 }
             }
-            return nearby;
+            return nearbyAge.keySet();
+        }
+
+        double nearbyMinAgeSec(Set<String> want) {
+            if (nearbyAge == null) nearby();
+            double min = Double.POSITIVE_INFINITY;
+            for (String s : want) {
+                Double a = nearbyAge.get(s);
+                if (a != null && a < min) min = a;
+            }
+            return min;
         }
 
         BatteryInfo battery() {
@@ -469,12 +656,24 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         }
     }
 
+    private static boolean hasWifiNetworkCondition(JSONObject r) {
+        JSONArray cs = r.optJSONArray("conditions");
+        if (cs == null) return false;
+        for (int i = 0; i < cs.length(); i++) {
+            JSONObject c = cs.optJSONObject(i);
+            if (c != null && "wifi_network".equals(c.optString("type"))) return true;
+        }
+        return false;
+    }
+
     private synchronized void evaluate(String event) {
         if (Thread.currentThread() != thread) { h.post(() -> evaluate(event)); return; }
         try {
             long now = System.currentTimeMillis();
             Snapshot snap = new Snapshot();
             boolean nLock = false, nApp = false, nCharge = false, nAudioBt = false, nDnd = false, nAir = false, nPwr = false, nMisc = false, nDark = false;
+            boolean nWifiNet = false;
+            long[] nextWake = new long[] { Long.MAX_VALUE };
             for (int i = 0; i < routines.length(); i++) {
                 JSONObject r = routines.getJSONObject(i);
                 if (!r.optBoolean("on", true)) continue;
@@ -482,6 +681,10 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                 JSONObject t = r.optJSONObject("trigger");
                 if (t == null) continue;
                 String type = t.optString("type");
+                if ("wifi_connect".equals(type) || "wifi_disconnect".equals(type) || "wifi_gone".equals(type)
+                        || hasWifiNetworkCondition(r)) {
+                    nWifiNet = true;
+                }
                 boolean sched = scheduleGate(r, now);
                 if (sched) {
                     if (type.equals("unlock") || type.equals("lock") || type.equals("screen_on") || type.equals("screen_off")) nLock = true;
@@ -497,8 +700,14 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                         if (type.startsWith("airplane_")) nAir = true;
                         if (type.startsWith("saver_") || type.startsWith("boost_")) nPwr = true;
                     }
+                } else if (!"time".equals(type) && scheduleGateNonTimeOk(r, now)) {
+                    int from = minutes(r.optString("from")), to = minutes(r.optString("to"));
+                    if (from >= 0 && to >= 0 && from != to) {
+                        long nextFrom = nextTimeTriggerMs(r, from, now);
+                        if (nextFrom < Long.MAX_VALUE) nextWake[0] = Math.min(nextWake[0], nextFrom + 500L);
+                    }
                 }
-                wifiGuard(r, id, now);
+                wifiGuard(r, id, now, nextWake);
 
                 boolean gate = sched && conditionsGate(r, snap);
                 switch (type) {
@@ -519,19 +728,25 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                         break;
                     case "time": {
                         int at = minutes(t.optString("at"));
-                        if (at < 0 || !gate) break;
-                        LocalDateTime n = LocalDateTime.now();
-                        long todayAt = n.toLocalDate().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() + at * 60_000L;
-                        if (now >= todayAt && now - todayAt < 15 * 60_000L && lastRun(id) < todayAt) run(r, "time", 0);
+                        if (at < 0) break;
+                        long todayAt = LocalDate.now().atTime(at / 60, at % 60).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+                        if (gate && now >= todayAt && now - todayAt < 15 * 60_000L && lastRun(id) < todayAt) run(r, "time", 0);
+                        if (scheduleGateNonTimeOk(r, now)) {
+                            long nextAt = nextTimeTriggerMs(r, at, now);
+                            if (nextAt < Long.MAX_VALUE) nextWake[0] = Math.min(nextWake[0], nextAt + 500L);
+                        }
                         break;
                     }
                     case "wifi_off": {   // checked every N minutes inside the conditions
                         if (!gate) break;
                         long every = Math.max(1, t.optInt("minutes", 3)) * 60_000L;
                         Long last = lastCheck.get(id);
-                        if (last != null && now - last < every - 5_000) break;
-                        lastCheck.put(id, now);
-                        if ("off".equals(read("wifi"))) run(r, "Wi-Fi was off", 0);
+                        if (last == null || now - last >= every - 5_000) {
+                            lastCheck.put(id, now);
+                            last = now;
+                            if ("off".equals(read("wifi"))) run(r, "Wi-Fi was off", 0);
+                        }
+                        nextWake[0] = Math.min(nextWake[0], last + every);
                         break;
                     }
                     case "wifi_disconnect": {
@@ -568,7 +783,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                         break;
                     }
                     default: {   // state triggers: fire when (state && gate) becomes true
-                        boolean cond = gate && state(r, t, type, snap, now);
+                        boolean cond = gate && state(r, t, type, snap, now, event, nextWake);
                         Boolean prev = prevCond.put(id, cond);
                         if (prev != null && cond && !prev) run(r, type, 0);
                     }
@@ -583,7 +798,9 @@ public class RoutinesUserService extends ISolCubeService.Stub {
             needPowerMode = nPwr;
             needMisc = nMisc;
             needDark = nDark;
+            needWifiNet = nWifiNet;
             setArmed(nLock || nApp || nCharge || nAudioBt || nDnd || nAir || nPwr || nMisc);
+            scheduleNextAlarm(nextWake[0], now);
         } catch (Throwable t) {
             L.e("evaluate", t);
         }
@@ -599,13 +816,16 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                 return isGameInFront(snap);
             case "app_close": {
                 Set<String> apps = strSet(t.optJSONArray("apps"));
-                return !apps.isEmpty() && apps.contains(snap.frontApp());
+                if (apps.isEmpty()) return false;
+                if (apps.contains(snap.frontApp())) return true;
+                for (String a : apps) if (ShellActions.stillOnScreen(a)) return true;   // behind a mini window
+                return false;
             }
         }
         return false;
     }
 
-    private boolean state(JSONObject r, JSONObject t, String type, Snapshot snap, long now) {
+    private boolean state(JSONObject r, JSONObject t, String type, Snapshot snap, long now, String event, long[] nextWake) {
         String id = r.optString("id");
         switch (type) {
             case "dnd_on": return !"0".equals(SysSettings.get("global", "zen_mode"));
@@ -635,7 +855,8 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                 long waitMs = Math.max(1, t.optInt("minutes", 10)) * 60_000L;
                 long left = screenOffSince + waitMs - now;
                 if (left > 0) {
-                    if (left < TICK) h.postDelayed(() -> evaluate("screen_off_for"), left + 300L);
+                    if (nextWake != null) nextWake[0] = Math.min(nextWake[0], screenOffSince + waitMs + 300L);
+                    if (alarmManager == null && left < TICK) h.postDelayed(() -> evaluate("screen_off_for"), left + 300L);
                     return false;
                 }
                 return true;
@@ -676,7 +897,10 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                 return snap.headphones();
             case "app_open": {
                 Set<String> apps = strSet(t.optJSONArray("apps"));
-                return !apps.isEmpty() && apps.contains(snap.frontApp());
+                if (apps.isEmpty()) return false;
+                if (apps.contains(snap.frontApp())) return true;
+                for (String a : apps) if (ShellActions.stillOnScreen(a)) return true;   // behind a mini window
+                return false;
             }
             case "wifi_connect": {
                 String cur = snap.connected();
@@ -688,23 +912,46 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                 if (!"on".equals(read("wifi"))) { goneSince.remove(id); return false; }
                 long waitMs = wifiGoneWaitMs(t);
                 Set<String> want = ssids(t);
+                if (want.contains(snap.connected())) {
+                    goneSince.remove(id);
+                    inRange.add(id);
+                    return false;
+                }
                 long scanEvery = Math.min(120_000L, waitMs);
-                if (now - lastScanRequest >= scanEvery) {
+                boolean wifiNet = "wifi_net".equals(event);
+                if ((wifiNet && now - lastScanRequest >= 10_000L) || now - lastScanRequest >= scanEvery) {
                     lastScanRequest = now;
                     SysSettings.exec("cmd", "wifi", "start-scan");
                 }
-                boolean seen = want.contains(snap.connected());
-                if (!seen) for (String s : snap.nearby()) if (want.contains(s)) { seen = true; break; }
-                if (seen) { goneSince.remove(id); inRange.add(id); return false; }
+                boolean seen = false;
+                for (String s : snap.nearby()) if (want.contains(s)) { seen = true; break; }
+                if (seen) {
+                    goneSince.remove(id);
+                    inRange.add(id);
+                    if (nextWake != null) {
+                        double minAge = snap.nearbyMinAgeSec(want);
+                        long recheckIn = Double.isFinite(minAge)
+                                ? Math.max(15_000L, Math.min(120_000L, (long) ((182.0 - minAge) * 1000.0)))
+                                : 60_000L;
+                        nextWake[0] = Math.min(nextWake[0], now + recheckIn);
+                    }
+                    return false;
+                }
                 if (!inRange.contains(id)) return false;
                 Long since = goneSince.get(id);
                 if (since == null) {
                     goneSince.put(id, now);
                     L.i(r.optString("name") + ": " + String.join(", ", want) + " not in range, waiting");
-                    if (waitMs < 60_000L) h.postDelayed(() -> evaluate("wifi_gone"), waitMs + 500L);
+                    if (nextWake != null) nextWake[0] = Math.min(nextWake[0], now + waitMs + 500L);
+                    if (alarmManager == null && waitMs < 60_000L) h.postDelayed(() -> evaluate("wifi_gone"), waitMs + 500L);
                     return false;
                 }
-                return now - since >= waitMs;
+                long left = since + waitMs - now;
+                if (left > 0) {
+                    if (nextWake != null) nextWake[0] = Math.min(nextWake[0], since + waitMs + 500L);
+                    return false;
+                }
+                return true;
             }
         }
         return false;
@@ -719,7 +966,9 @@ public class RoutinesUserService extends ISolCubeService.Stub {
     /** vivo Game Cube sets current_game_package while one of its games runs; it counts while that game is in front. */
     private static boolean isGameInFront(Snapshot snap) {
         String g = SysSettings.get("secure", "current_game_package");
-        return g != null && !g.isEmpty() && !"null".equals(g) && g.equals(snap.frontApp());
+        if (g == null || g.isEmpty() || "null".equals(g)) return false;
+        // a mini window over the game takes focus, but the game hasn't closed
+        return g.equals(snap.frontApp()) || ShellActions.stillOnScreen(g);
     }
 
     private static long wifiGoneWaitMs(JSONObject t) {
@@ -833,31 +1082,36 @@ public class RoutinesUserService extends ISolCubeService.Stub {
      * inside that window and until the routine has run today, every N minutes: if Wi-Fi is off,
      * turn it on and buzz.
      */
-    private void wifiGuard(JSONObject r, String id, long now) {
+    private void wifiGuard(JSONObject r, String id, long now, long[] nextWake) {
         JSONObject g = r.optJSONObject("wifiGuard");
         if (g == null || !g.optBoolean("on", true)) return;
         LocalDateTime n = LocalDateTime.now();
-        JSONArray days = r.optJSONArray("days");
-        if (days != null && days.length() > 0) {
-            boolean ok = false;
-            for (int i = 0; i < days.length(); i++) if (days.optInt(i) == n.getDayOfWeek().getValue()) ok = true;
-            if (!ok) return;
-        }
+        if (!matchDay(r, n.toLocalDate())) return;
         int from = minutes(g.optString("from")), to = minutes(g.optString("to"));
-        int m = n.getHour() * 60 + n.getMinute();
-        if (from < 0 || to < 0 || !(from < to ? (m >= from && m < to) : (m >= from || m < to))) return;
-        long today = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        if (from < 0 || to < 0) return;
+        long today = n.toLocalDate().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
         if (lastRun(id) >= today) return;   // the routine ran: stop checking for today
+        int m = n.getHour() * 60 + n.getMinute();
+        if (!(from < to ? (m >= from && m < to) : (m >= from || m < to))) {
+            if (m < from && nextWake != null) {
+                long fromMs = n.toLocalDate().atTime(from / 60, from % 60).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+                if (fromMs > now) nextWake[0] = Math.min(nextWake[0], fromMs + 500L);
+            }
+            return;
+        }
         long every = Math.max(1, g.optInt("minutes", 3)) * 60_000L;
         Long last = lastCheck.get(id);
-        if (last != null && now - last < every - 5_000) return;
-        lastCheck.put(id, now);
-        if ("off".equals(read("wifi"))) {
-            write("wifi", "on");
-            L.i(r.optString("name") + ": Wi-Fi was off → turned on");
-            SysSettings.notice("Wi-Fi on", true);
-            Haptics.routineDone();
+        if (last == null || now - last >= every - 5_000) {
+            lastCheck.put(id, now);
+            last = now;
+            if ("off".equals(read("wifi"))) {
+                write("wifi", "on");
+                L.i(r.optString("name") + ": Wi-Fi was off → turned on");
+                SysSettings.notice("Wi-Fi on", true);
+                Haptics.routineDone();
+            }
         }
+        if (nextWake != null) nextWake[0] = Math.min(nextWake[0], last + every);
     }
 
     private static Set<String> ssids(JSONObject t) { return strSet(t.optJSONArray("ssids")); }
@@ -879,21 +1133,36 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         return false;
     }
 
-    /** Days, time window, "only after", once a day. */
-    private boolean scheduleGate(JSONObject r, long now) {
-        LocalDateTime n = LocalDateTime.now();
+    private static boolean matchDay(JSONObject r, LocalDate date) {
         JSONArray days = r.optJSONArray("days");
-        if (days != null && days.length() > 0) {
-            boolean ok = false;
-            for (int i = 0; i < days.length(); i++) if (days.optInt(i) == n.getDayOfWeek().getValue()) ok = true;
-            if (!ok) return false;
+        if (days == null || days.length() == 0) return true;
+        int dow = date.getDayOfWeek().getValue();
+        for (int i = 0; i < days.length(); i++) if (days.optInt(i) == dow) return true;
+        return false;
+    }
+
+    private long nextTimeTriggerMs(JSONObject r, int targetMinutes, long now) {
+        if (targetMinutes < 0) return Long.MAX_VALUE;
+        LocalDate base = LocalDate.now();
+        ZoneId zone = ZoneId.systemDefault();
+        int hr = targetMinutes / 60, min = targetMinutes % 60;
+        String id = r.optString("id");
+        String unless = r.optString("unless");
+        long todayStart = base.atStartOfDay(zone).toInstant().toEpochMilli();
+        boolean doneToday = (r.optBoolean("once") && lastRun(id) >= todayStart)
+                || (!unless.isEmpty() && lastRun(unless) >= todayStart);
+        for (int offset = 0; offset <= 7; offset++) {
+            if (offset == 0 && doneToday) continue;
+            LocalDate d = base.plusDays(offset);
+            if (!matchDay(r, d)) continue;
+            long atMs = d.atTime(hr, min).atZone(zone).toInstant().toEpochMilli();
+            if (atMs > now) return atMs;
         }
-        int from = minutes(r.optString("from")), to = minutes(r.optString("to"));
-        if (from >= 0 && to >= 0 && from != to) {
-            int m = n.getHour() * 60 + n.getMinute();
-            boolean in = from < to ? (m >= from && m < to) : (m >= from || m < to);
-            if (!in) return false;
-        }
+        return Long.MAX_VALUE;
+    }
+
+    /** Schedule checks other than day-of-week and from/to time window. */
+    private boolean scheduleGateNonTimeOk(JSONObject r, long now) {
         String after = r.optString("after");
         String id = r.optString("id");
         if (!after.isEmpty()) {
@@ -916,6 +1185,19 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         return true;
     }
 
+    /** Days, time window, "only after", once a day. */
+    private boolean scheduleGate(JSONObject r, long now) {
+        LocalDateTime n = LocalDateTime.now();
+        if (!matchDay(r, n.toLocalDate())) return false;
+        int from = minutes(r.optString("from")), to = minutes(r.optString("to"));
+        if (from >= 0 && to >= 0 && from != to) {
+            int m = n.getHour() * 60 + n.getMinute();
+            boolean in = from < to ? (m >= from && m < to) : (m >= from || m < to);
+            if (!in) return false;
+        }
+        return scheduleGateNonTimeOk(r, now);
+    }
+
     private static int minutes(String hhmm) {
         try {
             String[] p = hhmm.trim().split(":");
@@ -928,6 +1210,10 @@ public class RoutinesUserService extends ISolCubeService.Stub {
     // ================================================================== running
 
     private void run(JSONObject r, String why, int depth) {
+        run(r, why, depth, new HashSet<>());
+    }
+
+    private void run(JSONObject r, String why, int depth, Set<String> touchedActions) {
         String id = r.optString("id");
         L.i("▶ " + r.optString("name") + " (" + why + ")");
         inRange.remove(id);
@@ -942,17 +1228,47 @@ public class RoutinesUserService extends ISolCubeService.Stub {
             for (int i = 0; i < actions.length(); i++) {
                 JSONObject a = actions.optJSONObject(i);
                 if (a == null) continue;
-                try { act(a, id, depth); } catch (Throwable t) { failed++; L.e("action " + a.optString("type"), t); }
+                try { act(a, id, depth, touchedActions); } catch (Throwable t) { failed++; L.e("action " + a.optString("type"), t); }
             }
         }
         saveState();
-        if (depth == 0) prevCond.clear();   // re-baseline at end of top-level run
+        if (depth == 0) rebaselineAfterRun(id, touchedActions);
         L.i("✓ " + r.optString("name") + " done");
+        boolean showPill = r.optBoolean("pill", true);
         if (depth == 0 && !hasAction(actions, "lock") && !hasAction(actions, "notice")
-                && (failed > 0 || (!hasAction(actions, "circle_to_search")
+                && (failed > 0 || (showPill && !hasAction(actions, "circle_to_search")
                         && !hasAction(actions, "gemini_cts") && !hasAction(actions, "gemini_live"))))
             SysSettings.notice(failed == 0 ? r.optString("name") : r.optString("name") + ": " + failed + " failed", failed == 0);
-        if (depth == 0) h.post(() -> evaluate("post_run"));
+        if (depth == 0) h.post(() -> runWithWakeLock(() -> evaluate("post_run")));
+    }
+
+    private void rebaselineAfterRun(String selfId, Set<String> touchedActions) {
+        prevCond.remove(selfId);
+        if (touchedActions.isEmpty()) return;
+        Set<String> affected = new HashSet<>();
+        for (String a : touchedActions) {
+            switch (a) {
+                case "dnd": affected.add("dnd_on"); affected.add("dnd_off"); break;
+                case "airplane": affected.add("airplane_on"); affected.add("airplane_off"); break;
+                case "wifi": affected.add("wifi_on"); affected.add("wifi_switched_off"); break;
+                case "bluetooth": affected.add("bt_on"); affected.add("bt_off"); break;
+                case "data": affected.add("data_on"); affected.add("data_off"); break;
+                case "ringer": affected.add("ringer_normal"); affected.add("ringer_vibrate"); affected.add("ringer_silent"); break;
+                case "dark_mode": affected.add("dark_on"); affected.add("dark_off"); break;
+                case "saver": affected.add("saver_on"); affected.add("saver_off"); break;
+                case "boost": affected.add("boost_on"); affected.add("boost_off"); break;
+                case "rotation": affected.add("landscape"); affected.add("portrait"); break;
+            }
+        }
+        if (affected.isEmpty()) return;
+        for (int i = 0; i < routines.length(); i++) {
+            JSONObject r = routines.optJSONObject(i);
+            if (r == null) continue;
+            JSONObject t = r.optJSONObject("trigger");
+            if (t != null && affected.contains(t.optString("type"))) {
+                prevCond.remove(r.optString("id"));
+            }
+        }
     }
 
     private static boolean hasAction(JSONArray actions, String type) {
@@ -964,7 +1280,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         return false;
     }
 
-    private void act(JSONObject a, String selfId, int depth) throws Exception {
+    private void act(JSONObject a, String selfId, int depth, Set<String> touchedActions) throws Exception {
         String type = a.optString("type");
         if ("run_routine".equals(type)) {
             if (depth >= 4) { L.i("run_routine: max chain depth reached"); return; }
@@ -973,7 +1289,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
             for (int i = 0; i < routines.length(); i++) {
                 JSONObject target = routines.optJSONObject(i);
                 if (target != null && targetId.equals(target.optString("id"))) {
-                    run(target, "chained", depth + 1);
+                    run(target, "chained", depth + 1, touchedActions);
                     return;
                 }
             }
@@ -989,6 +1305,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
             JSONObject s = saved.optJSONObject(type);
             if (s == null) { L.i(type + ": nothing to restore"); return; }
             saved.remove(type);
+            touchedActions.add(type);
             ShellActions.write(type, s.optString("v"));
             L.i(type + ": restored " + s.optString("v"));
             return;
@@ -1001,6 +1318,12 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         } else if (s == null || System.currentTimeMillis() - s.optLong("t") > 20 * 3600_000L) {
             saved.put(type, new JSONObject().put("v", current).put("t", System.currentTimeMillis()));
         }
+        // a routine will put this back ("Back to before"): if that routine is switched off or deleted
+        // first, configure() / restoreOrphans() put it back instead, so nothing stays changed.
+        // Also always auto-restore "hide_status_bar" if its routine is disabled/removed so the bar never stays stuck hidden.
+        JSONObject kept = saved.optJSONObject(type);
+        if (kept != null && ("hide_status_bar".equals(type) || restoreTypes(routines).contains(type))) kept.put("r", true);
+        touchedActions.add(type);
         ShellActions.write(type, target);
         if (!target.equals(current) && !ShellActions.settled(type, target)) {
             ShellActions.write(type, target);
@@ -1028,11 +1351,83 @@ public class RoutinesUserService extends ISolCubeService.Stub {
 
     private void saveState() { SysSettings.put("global", STATE_KEY, state.toString()); }
 
+    /** Settings that an enabled routine puts back with "Back to before". */
+    static Set<String> restoreTypes(JSONArray list) {
+        Set<String> out = new HashSet<>();
+        if (list == null) return out;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject r = list.optJSONObject(i);
+            if (r == null || !r.optBoolean("on", true)) continue;
+            JSONArray as = r.optJSONArray("actions");
+            if (as == null) continue;
+            for (int j = 0; j < as.length(); j++) {
+                JSONObject a = as.optJSONObject(j);
+                if (a == null) continue;
+                String t = a.optString("type");
+                String v = a.optString("value");
+                if ("restore".equals(v) || ("hide_status_bar".equals(t) && "on".equals(v))) out.add(t);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * A change that was waiting for a "Back to before" routine (e.g. Do Not Disturb from "Game on",
+     * waiting for "Game over") is put back now if no enabled routine will do it any more: the user
+     * switched it off or deleted it. Otherwise the setting would stay changed for good.
+     */
+    static int restoreOrphans(JSONObject state, Set<String> stillRestored) {
+        JSONObject saved = state.optJSONObject("saved");
+        if (saved == null) return 0;
+        int n = 0;
+        java.util.List<String> types = new ArrayList<>();
+        for (java.util.Iterator<String> it = saved.keys(); it.hasNext(); ) types.add(it.next());
+        for (String type : types) {
+            JSONObject s = saved.optJSONObject(type);
+            if (s == null || !s.optBoolean("r") || stillRestored.contains(type)) continue;
+            saved.remove(type);
+            try {
+                ShellActions.write(type, s.optString("v"));
+                L.i(type + ": put back " + s.optString("v") + " (its Back to before routine is off)");
+                n++;
+            } catch (Throwable t) {
+                L.e("put back " + type, t);
+            }
+        }
+        return n;
+    }
+
+    /** [restoreOrphans] on the saved state, for when the routines process isn't running (all routines off). */
+    public static int restoreOrphansSaved() {
+        try {
+            String raw = SysSettings.get("global", STATE_KEY);
+            if (raw == null || !raw.startsWith("{")) return 0;
+            JSONObject st = new JSONObject(raw);
+            int n = restoreOrphans(st, new HashSet<>());
+            if (n > 0) SysSettings.put("global", STATE_KEY, st.toString());
+            return n;
+        } catch (Throwable t) {
+            L.e("put back", t);
+            return 0;
+        }
+    }
+
     private long lastRun(String id) { return state.optJSONObject("lastRun").optLong(id, 0); }
 
     // ================================================================== binder
 
     @Override public void destroy() {
+        try {
+            if (alarmManager != null) alarmManager.cancel(alarmListener);
+        } catch (Throwable ignored) {}
+        try {
+            if (connectivityManager != null && wifiCallback != null) {
+                connectivityManager.unregisterNetworkCallback(wifiCallback);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Throwable ignored) {}
         L.i("routines engine stopped");
         System.exit(0);
     }
@@ -1046,6 +1441,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
             o.put("observing", observing);
             o.put("armed", armed);
             o.put("unlockEvents", unlockEvents);
+            o.put("nextAlarmMs", scheduledAlarmWallMs > 0 ? Math.max(0L, scheduledAlarmWallMs - System.currentTimeMillis()) : -1L);
             o.put("gestures", GestureListener.listening());
             o.put("gestureDevice", GestureListener.device);
             o.put("lastGesture", GestureListener.last);
@@ -1058,6 +1454,21 @@ public class RoutinesUserService extends ISolCubeService.Stub {
         }
     }
 
+    private static String routineTriggerSignature(JSONObject r) {
+        return r.optBoolean("on", true) + "|"
+                + String.valueOf(r.opt("trigger")) + "|"
+                + String.valueOf(r.opt("conditions")) + "|"
+                + r.optString("conditionsMode") + "|"
+                + String.valueOf(r.opt("days")) + "|"
+                + r.optString("from") + "|"
+                + r.optString("to") + "|"
+                + r.optString("after") + "|"
+                + r.optString("unless") + "|"
+                + String.valueOf(r.opt("between")) + "|"
+                + String.valueOf(r.opt("wifiGuard")) + "|"
+                + r.optBoolean("once");
+    }
+
     @Override public void configure(String json) {
         h.post(() -> {
             try {
@@ -1065,13 +1476,29 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                 SysSettings.setNoticeSecret(o.optString("secret", ""));
                 routines = o.optJSONArray("routines");
                 if (routines == null) routines = new JSONArray();
-                prevCond.clear();
-                prevRaw.clear();
-                prevWifiSsid.clear();
-                prevBtDevs.clear();
-                goneSince.clear();
-                inRange.clear();
+                Map<String, String> newSig = new HashMap<>();
+                Set<String> keepIds = new HashSet<>();
+                for (int i = 0; i < routines.length(); i++) {
+                    JSONObject r = routines.optJSONObject(i);
+                    if (r == null || !r.optBoolean("on", true)) continue;
+                    String id = r.optString("id");
+                    if (id.isEmpty()) continue;
+                    String sig = routineTriggerSignature(r);
+                    newSig.put(id, sig);
+                    if (sig.equals(routineSig.get(id))) keepIds.add(id);
+                }
+                routineSig.clear();
+                routineSig.putAll(newSig);
+                prevCond.keySet().retainAll(keepIds);
+                prevRaw.keySet().retainAll(keepIds);
+                prevWifiSsid.keySet().retainAll(keepIds);
+                prevBtDevs.keySet().retainAll(keepIds);
+                goneSince.keySet().retainAll(keepIds);
+                inRange.retainAll(keepIds);
+                lastCheck.keySet().retainAll(keepIds);
+                heldSince.keySet().retainAll(keepIds);
                 L.i("loaded " + routines.length() + " routines");
+                if (restoreOrphans(state, restoreTypes(routines)) > 0) saveState();
                 Haptics.configure(o.optJSONObject("haptics"));
                 GestureListener.configure(o.optJSONObject("gestures"), routines,
                         (gid, fingers, res) -> evaluate("gesture:" + fingers + ":" + gid));

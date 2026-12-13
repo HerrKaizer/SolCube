@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.Context
@@ -85,6 +88,7 @@ object Routines {
         "Gestures" to listOf(
             "gesture1" to "One-finger gesture",   // picker only: stored as type "gesture", fingers 1
             "gesture" to "Two-finger gesture",
+            "gesture4" to "4-finger intake gesture",   // picker only: stored as type "gesture", fingers 4
         ),
     )
 
@@ -311,6 +315,7 @@ object Routines {
         val any = list.any { it.optBoolean("on", true) }
         Components.prefs(ctx).edit().putString(PREF, JSONArray(list).toString()).putBoolean(KEY, any).commit()
         if (!push) return
+        Components.clearOrphanedStatusBarHide(ctx)
         SolCubeService.sync(ctx)
         if (hasEnabledTrigger(ctx, "double_press")) {
             val app = ctx.applicationContext
@@ -318,12 +323,25 @@ object Routines {
         }
         if (!any) {
             Shell.stop(ctx, Shell.Kind.ROUTINES)
+            val app = ctx.applicationContext
+            Thread { runCatching { putBackOrphans(app) } }.apply { isDaemon = true }.start()
         } else {
             val s = Shell.service(Shell.Kind.ROUTINES)
             if (s == null) Shell.start(ctx, Shell.Kind.ROUTINES)   // configured once attached
             else runCatching { s.configure(config(ctx)) }
         }
         Components.syncCts(ctx)
+    }
+
+    /**
+     * All routines off or deleted: a change still waiting for its "Back to before" (Do Not Disturb from
+     * "Game on" before "Game over" ran) would stay for good, so put it back. With routines on, the
+     * routines process does this itself when it gets the new list. Call off the main thread.
+     */
+    fun putBackOrphans(ctx: Context) {
+        if (load(ctx).any { it.optBoolean("on", true) } || Shell.state() != Shell.State.READY) return
+        val r = Shell.oneShot(ctx, "routines-orphans") ?: return
+        if (r != "put back 0") AppLog.add(ctx, "Routines: $r setting(s) a switched-off routine was going to put back")
     }
 
     fun hasEnabledTrigger(ctx: Context, type: String): Boolean = load(ctx).any { r ->
@@ -385,6 +403,7 @@ object Routines {
             I18n.LANG_FR -> "Pendant $dur"
             I18n.LANG_IT -> "Per $dur"
             I18n.LANG_ZH -> "持续 $dur"
+            I18n.LANG_JA -> "${dur}間"
             else -> "For $dur"
         }
     }
@@ -404,6 +423,7 @@ object Routines {
             I18n.LANG_FR -> "(aucun réseau)"
             I18n.LANG_IT -> "(nessuna rete)"
             I18n.LANG_ZH -> "(未指定网络)"
+            I18n.LANG_JA -> "（ネットワーク未設定）"
             else -> "(no network)"
         } else ssids.joinToString(gr.orWord)
         val devs = strList(t.optJSONArray("devices"))
@@ -416,6 +436,7 @@ object Routines {
             I18n.LANG_FR -> "tout Bluetooth"
             I18n.LANG_IT -> "qualsiasi Bluetooth"
             I18n.LANG_ZH -> "任意蓝牙"
+            I18n.LANG_JA -> "任意の Bluetooth"
             else -> "any Bluetooth"
         } else devs.joinToString(gr.orWord)
         val apps = strList(t.optJSONArray("apps")).map(appName)
@@ -428,6 +449,7 @@ object Routines {
             I18n.LANG_FR -> "(aucune app)"
             I18n.LANG_IT -> "(nessuna app)"
             I18n.LANG_ZH -> "(未选应用)"
+            I18n.LANG_JA -> "（アプリ未選択）"
             else -> "(no app)"
         } else apps.joinToString(gr.orWord)
         val head = when (t.optString("type")) {
@@ -440,6 +462,7 @@ object Routines {
                 I18n.LANG_FR -> "Se connecte à tout Wi-Fi"
                 I18n.LANG_IT -> "Si connette a qualsiasi Wi-Fi"
                 I18n.LANG_ZH -> "连接到任意 Wi-Fi"
+                I18n.LANG_JA -> "任意の Wi-Fi に接続"
                 else -> "Connects to any Wi-Fi"
             } else when (c) {
                 I18n.LANG_RU -> "Подключается к $nets"
@@ -450,6 +473,7 @@ object Routines {
                 I18n.LANG_FR -> "Se connecte à $nets"
                 I18n.LANG_IT -> "Si connette a $nets"
                 I18n.LANG_ZH -> "连接到 $nets"
+                I18n.LANG_JA -> "${nets}に接続"
                 else -> "Connects to $nets"
             }
             "wifi_disconnect" -> if (ssids.isEmpty()) when (c) {
@@ -461,6 +485,7 @@ object Routines {
                 I18n.LANG_FR -> "Le Wi-Fi se déconnecte"
                 I18n.LANG_IT -> "Il Wi-Fi si disconnette"
                 I18n.LANG_ZH -> "Wi-Fi 断开"
+                I18n.LANG_JA -> "Wi-Fi が切断"
                 else -> "Wi-Fi disconnects"
             } else when (c) {
                 I18n.LANG_RU -> "Отключается от $nets"
@@ -471,6 +496,7 @@ object Routines {
                 I18n.LANG_FR -> "Se déconnecte de $nets"
                 I18n.LANG_IT -> "Si disconnette da $nets"
                 I18n.LANG_ZH -> "从 $nets 断开"
+                I18n.LANG_JA -> "${nets}から切断"
                 else -> "Disconnects from $nets"
             }
             "wifi_gone" -> {
@@ -484,6 +510,7 @@ object Routines {
                     I18n.LANG_FR -> "$nets hors de portée pendant $dur"
                     I18n.LANG_IT -> "$nets fuori portata per $dur"
                     I18n.LANG_ZH -> "$nets 离开范围 $dur"
+                    I18n.LANG_JA -> "${nets}が圏外になって${dur}"
                     else -> "$nets out of range for $dur"
                 }
             }
@@ -498,6 +525,7 @@ object Routines {
                     I18n.LANG_FR -> "À $at"
                     I18n.LANG_IT -> "Alle $at"
                     I18n.LANG_ZH -> "在 $at"
+                    I18n.LANG_JA -> "${at}に"
                     else -> "At $at"
                 }
             }
@@ -512,6 +540,7 @@ object Routines {
                     I18n.LANG_FR -> "Wi-Fi désactivé (toutes les $mins min)"
                     I18n.LANG_IT -> "Wi-Fi disattivo (ogni $mins min)"
                     I18n.LANG_ZH -> "Wi-Fi 已关闭（每 $mins 分钟检查）"
+                    I18n.LANG_JA -> "Wi-Fi がオフ（${mins}分ごとに確認）"
                     else -> "Wi-Fi is off (checked every $mins min)"
                 }
             }
@@ -524,6 +553,7 @@ object Routines {
                 I18n.LANG_FR -> "$devText se connecte"
                 I18n.LANG_IT -> "$devText si connette"
                 I18n.LANG_ZH -> "$devText 连接"
+                I18n.LANG_JA -> "${devText}が接続"
                 else -> "$devText connects"
             }
             "bt_disconnect" -> when (c) {
@@ -535,6 +565,7 @@ object Routines {
                 I18n.LANG_FR -> "$devText se déconnecte"
                 I18n.LANG_IT -> "$devText si disconnette"
                 I18n.LANG_ZH -> "$devText 断开"
+                I18n.LANG_JA -> "${devText}が切断"
                 else -> "$devText disconnects"
             }
             "charging_on" -> {
@@ -560,6 +591,7 @@ object Routines {
                     I18n.LANG_FR -> "Temp. batterie ≥ $tv °C"
                     I18n.LANG_IT -> "Temp. batteria ≥ $tv °C"
                     I18n.LANG_ZH -> "电池温度 ≥ $tv °C"
+                    I18n.LANG_JA -> "バッテリー温度 ≥ $tv °C"
                     else -> "Battery temp ≥ $tv °C"
                 }
             }
@@ -574,6 +606,7 @@ object Routines {
                     I18n.LANG_FR -> "Temp. batterie ≤ $tv °C"
                     I18n.LANG_IT -> "Temp. batteria ≤ $tv °C"
                     I18n.LANG_ZH -> "电池温度 ≤ $tv °C"
+                    I18n.LANG_JA -> "バッテリー温度 ≤ $tv °C"
                     else -> "Battery temp ≤ $tv °C"
                 }
             }
@@ -588,6 +621,7 @@ object Routines {
                     I18n.LANG_FR -> "Écran éteint pendant $mins min"
                     I18n.LANG_IT -> "Schermo spento per $mins min"
                     I18n.LANG_ZH -> "熄屏已达 $mins 分钟"
+                    I18n.LANG_JA -> "画面オフ ${mins}分経過"
                     else -> "Screen off for $mins min"
                 }
             }
@@ -600,6 +634,7 @@ object Routines {
                 I18n.LANG_FR -> "À l'ouverture de $appText"
                 I18n.LANG_IT -> "Quando si apre $appText"
                 I18n.LANG_ZH -> "打开 $appText 时"
+                I18n.LANG_JA -> "${appText}を開いたとき"
                 else -> "When $appText opens"
             }
             "app_close" -> when (c) {
@@ -611,11 +646,12 @@ object Routines {
                 I18n.LANG_FR -> "À la fermeture de $appText"
                 I18n.LANG_IT -> "Quando si chiude $appText"
                 I18n.LANG_ZH -> "关闭 $appText 时"
+                I18n.LANG_JA -> "${appText}を閉じたとき"
                 else -> "When $appText closes"
             }
             "gesture" -> t.optString("gesture").takeIf { it.isNotEmpty() }?.let { gestureName(it) }
                 ?.let { g ->
-                    val fStr = I18n.t(if (t.optInt("fingers", 2) == 1) "one finger" else "two fingers")
+                    val fStr = GestureStore.fingersText(t.optInt("fingers", 2))
                     "${gr.gesturePrefix}: $g ($fStr)"
                 } ?: gr.gestureNone
             else -> TRIGGERS[t.optString("type")]?.let { I18n.t(it) } ?: "?"
@@ -630,7 +666,11 @@ object Routines {
         }
         r.optString("after").takeIf { it.isNotEmpty() }?.let { id ->
             val nm = all.firstOrNull { it.optString("id") == id }?.optString("name") ?: "?"
-            parts += if (c == I18n.LANG_ZH) "$nm 之后" else gr.afterWord + nm
+            parts += when (c) {
+                I18n.LANG_ZH -> "$nm 之后"
+                I18n.LANG_JA -> "${nm}の後"
+                else -> gr.afterWord + nm
+            }
         }
         r.optString("unless").takeIf { it.isNotEmpty() }?.let { id ->
             val nm = all.firstOrNull { it.optString("id") == id }?.optString("name") ?: "?"
@@ -643,6 +683,7 @@ object Routines {
                 I18n.LANG_FR -> "jusqu'à ce que $nm s'exécute"
                 I18n.LANG_IT -> "finché $nm non si avvia"
                 I18n.LANG_ZH -> "直到 $nm 运行"
+                I18n.LANG_JA -> "${nm}が実行されるまで"
                 else -> "until $nm runs"
             }
         }
@@ -650,8 +691,20 @@ object Routines {
             fun name(id: String) = all.firstOrNull { it.optString("id") == id }?.optString("name") ?: "?"
             val s = b.optString("start"); val e = b.optString("end")
             if (s.isNotEmpty() || e.isNotEmpty()) {
-                val pA = s.takeIf { it.isNotEmpty() }?.let { if (c == I18n.LANG_ZH) "${name(it)} 之后" else gr.afterWord + name(it) }
-                val pB = e.takeIf { it.isNotEmpty() }?.let { if (c == I18n.LANG_ZH) "${name(it)} 之前" else gr.beforeWord + name(it) }
+                val pA = s.takeIf { it.isNotEmpty() }?.let {
+                    when (c) {
+                        I18n.LANG_ZH -> "${name(it)} 之后"
+                        I18n.LANG_JA -> "${name(it)}の後"
+                        else -> gr.afterWord + name(it)
+                    }
+                }
+                val pB = e.takeIf { it.isNotEmpty() }?.let {
+                    when (c) {
+                        I18n.LANG_ZH -> "${name(it)} 之前"
+                        I18n.LANG_JA -> "${name(it)}の前"
+                        else -> gr.beforeWord + name(it)
+                    }
+                }
                 parts += listOfNotNull(pA, pB).joinToString(" ")
             }
         }
@@ -699,6 +752,7 @@ object Routines {
             I18n.LANG_FR -> "(aucun réseau)"
             I18n.LANG_IT -> "(nessuna rete)"
             I18n.LANG_ZH -> "(未指定网络)"
+            I18n.LANG_JA -> "（ネットワーク未設定）"
             else -> "(no network)"
         } else ssids.joinToString(gr.orWord)
         val devs = strList(t.optJSONArray("devices"))
@@ -711,6 +765,7 @@ object Routines {
             I18n.LANG_FR -> "n'importe quel appareil Bluetooth"
             I18n.LANG_IT -> "qualsiasi dispositivo Bluetooth"
             I18n.LANG_ZH -> "任意蓝牙设备"
+            I18n.LANG_JA -> "任意の Bluetooth デバイス"
             else -> "any Bluetooth device"
         } else devs.joinToString(gr.orWord)
         val apps = strList(t.optJSONArray("apps")).map(appName)
@@ -723,6 +778,7 @@ object Routines {
             I18n.LANG_FR -> "(aucune app)"
             I18n.LANG_IT -> "(nessuna app)"
             I18n.LANG_ZH -> "(未选应用)"
+            I18n.LANG_JA -> "（アプリ未選択）"
             else -> "(no app)"
         } else apps.joinToString(gr.orWord)
         val type = t.optString("type")
@@ -736,6 +792,7 @@ object Routines {
                 I18n.LANG_FR -> "le téléphone se connecte à tout Wi-Fi"
                 I18n.LANG_IT -> "il telefono si connette a qualsiasi Wi-Fi"
                 I18n.LANG_ZH -> "连接到任意 Wi-Fi"
+                I18n.LANG_JA -> "任意の Wi-Fi に接続したとき"
                 else -> "connecting to any Wi-Fi"
             } else when (c) {
                 I18n.LANG_RU -> "телефон подключается к $nets"
@@ -746,6 +803,7 @@ object Routines {
                 I18n.LANG_FR -> "le téléphone se connecte à $nets"
                 I18n.LANG_IT -> "il telefono si connette a $nets"
                 I18n.LANG_ZH -> "连接到 $nets"
+                I18n.LANG_JA -> "${nets}に接続したとき"
                 else -> "connecting to $nets"
             }
             "wifi_disconnect" -> if (ssids.isEmpty()) when (c) {
@@ -757,6 +815,7 @@ object Routines {
                 I18n.LANG_FR -> "le Wi-Fi se déconnecte"
                 I18n.LANG_IT -> "il Wi-Fi si disconnette"
                 I18n.LANG_ZH -> "Wi-Fi 断开连接"
+                I18n.LANG_JA -> "Wi-Fi が切断されたとき"
                 else -> "Wi-Fi disconnects"
             } else when (c) {
                 I18n.LANG_RU -> "Wi-Fi отключается от $nets"
@@ -767,6 +826,7 @@ object Routines {
                 I18n.LANG_FR -> "le Wi-Fi se déconnecte de $nets"
                 I18n.LANG_IT -> "il Wi-Fi si disconnette da $nets"
                 I18n.LANG_ZH -> "从 $nets 断开"
+                I18n.LANG_JA -> "${nets}から切断されたとき"
                 else -> "disconnecting from $nets"
             }
             "wifi_gone" -> {
@@ -780,6 +840,7 @@ object Routines {
                     I18n.LANG_FR -> "$nets est hors de portée pendant $dur"
                     I18n.LANG_IT -> "$nets è fuori portata per $dur"
                     I18n.LANG_ZH -> "$nets 离开范围已达 $dur"
+                    I18n.LANG_JA -> "${nets}が圏外になって${dur}経ったとき"
                     else -> "$nets is out of range for $dur"
                 }
             }
@@ -794,6 +855,7 @@ object Routines {
                     I18n.LANG_FR -> "il est $at"
                     I18n.LANG_IT -> "sono le $at"
                     I18n.LANG_ZH -> "到达 $at"
+                    I18n.LANG_JA -> "${at}になったとき"
                     else -> "it's $at"
                 }
             }
@@ -808,6 +870,7 @@ object Routines {
                     I18n.LANG_FR -> "le Wi-Fi est désactivé (vérifié toutes les $mins min)"
                     I18n.LANG_IT -> "il Wi-Fi è disattivo (controllo ogni $mins min)"
                     I18n.LANG_ZH -> "Wi-Fi 已关闭（每 $mins 分钟检查）"
+                    I18n.LANG_JA -> "Wi-Fi がオフのとき（${mins}分ごとに確認）"
                     else -> "Wi-Fi is off (checked every $mins min)"
                 }
             }
@@ -820,6 +883,7 @@ object Routines {
                 I18n.LANG_FR -> "$devText se connecte"
                 I18n.LANG_IT -> "si connette $devText"
                 I18n.LANG_ZH -> "$devText 连接"
+                I18n.LANG_JA -> "${devText}が接続したとき"
                 else -> "$devText connects"
             }
             "bt_disconnect" -> when (c) {
@@ -831,6 +895,7 @@ object Routines {
                 I18n.LANG_FR -> "$devText se déconnecte"
                 I18n.LANG_IT -> "si disconnette $devText"
                 I18n.LANG_ZH -> "$devText 断开"
+                I18n.LANG_JA -> "${devText}が切断されたとき"
                 else -> "$devText disconnects"
             }
             "charging_on" -> {
@@ -845,6 +910,7 @@ object Routines {
                     I18n.LANG_FR -> "le chargeur$ms est branché"
                     I18n.LANG_IT -> "il caricatore$ms è collegato"
                     I18n.LANG_ZH -> "接入充电器$ms"
+                    I18n.LANG_JA -> "充電器${ms}を接続したとき"
                     else -> "charger$ms connects"
                 }
             }
@@ -860,6 +926,7 @@ object Routines {
                     I18n.LANG_FR -> "le chargeur$ms est débranché"
                     I18n.LANG_IT -> "il caricatore$ms viene scollegato"
                     I18n.LANG_ZH -> "拔下充电器$ms"
+                    I18n.LANG_JA -> "充電器${ms}を外したとき"
                     else -> "charger$ms disconnects"
                 }
             }
@@ -874,6 +941,7 @@ object Routines {
                     I18n.LANG_FR -> "la batterie descend à $pct% ou moins"
                     I18n.LANG_IT -> "la batteria scende al $pct% o meno"
                     I18n.LANG_ZH -> "电量降至 $pct% 或更低"
+                    I18n.LANG_JA -> "バッテリーが $pct% 以下になったとき"
                     else -> "battery drops to $pct% or below"
                 }
             }
@@ -888,6 +956,7 @@ object Routines {
                     I18n.LANG_FR -> "la batterie monte à $pct% ou plus"
                     I18n.LANG_IT -> "la batteria sale al $pct% o più"
                     I18n.LANG_ZH -> "电量升至 $pct% 或更高"
+                    I18n.LANG_JA -> "バッテリーが $pct% 以上になったとき"
                     else -> "battery rises to $pct% or above"
                 }
             }
@@ -902,6 +971,7 @@ object Routines {
                     I18n.LANG_FR -> "la batterie atteint $tv °C"
                     I18n.LANG_IT -> "la batteria raggiunge $tv °C"
                     I18n.LANG_ZH -> "电池温度升至 $tv °C"
+                    I18n.LANG_JA -> "バッテリー温度が $tv °C に達したとき"
                     else -> "battery temp reaches $tv °C"
                 }
             }
@@ -916,6 +986,7 @@ object Routines {
                     I18n.LANG_FR -> "la batterie descend à $tv °C"
                     I18n.LANG_IT -> "la batteria scende a $tv °C"
                     I18n.LANG_ZH -> "电池温度降至 $tv °C"
+                    I18n.LANG_JA -> "バッテリー温度が $tv °C 以下に下がったとき"
                     else -> "battery temp cools to $tv °C"
                 }
             }
@@ -930,6 +1001,7 @@ object Routines {
                     I18n.LANG_FR -> "l'écran est éteint pendant $mins min"
                     I18n.LANG_IT -> "lo schermo resta spento per $mins min"
                     I18n.LANG_ZH -> "熄屏已达 $mins 分钟"
+                    I18n.LANG_JA -> "画面オフから${mins}分経ったとき"
                     else -> "screen is off for $mins min"
                 }
             }
@@ -942,6 +1014,7 @@ object Routines {
                 I18n.LANG_FR -> "$appText s'ouvre"
                 I18n.LANG_IT -> "si apre $appText"
                 I18n.LANG_ZH -> "打开 $appText"
+                I18n.LANG_JA -> "${appText}を開いたとき"
                 else -> "$appText opens"
             }
             "app_close" -> when (c) {
@@ -953,11 +1026,12 @@ object Routines {
                 I18n.LANG_FR -> "$appText se ferme"
                 I18n.LANG_IT -> "si chiude $appText"
                 I18n.LANG_ZH -> "关闭 $appText"
+                I18n.LANG_JA -> "${appText}を閉じたとき"
                 else -> "$appText closes"
             }
             "gesture" -> t.optString("gesture").takeIf { it.isNotEmpty() }?.let { gid ->
                 val gName = gestureName(gid)
-                val fStr = I18n.t(if (t.optInt("fingers", 2) == 1) "one finger" else "two fingers")
+                val fStr = GestureStore.fingersText(t.optInt("fingers", 2))
                 when (c) {
                     I18n.LANG_RU -> "вы рисуете «$gName» ($fStr)"
                     I18n.LANG_PT -> "você desenha “$gName” ($fStr)"
@@ -967,6 +1041,7 @@ object Routines {
                     I18n.LANG_FR -> "vous tracez « $gName » ($fStr)"
                     I18n.LANG_IT -> "disegni “$gName” ($fStr)"
                     I18n.LANG_ZH -> "你绘制“$gName”（$fStr）"
+                    I18n.LANG_JA -> "「$gName」（$fStr）を描いたとき"
                     else -> "you draw $gName ($fStr)"
                 }
             } ?: when (c) {
@@ -978,11 +1053,12 @@ object Routines {
                 I18n.LANG_FR -> "un geste est tracé (choisissez ci-dessous)"
                 I18n.LANG_IT -> "disegni un gesto (scegli sotto)"
                 I18n.LANG_ZH -> "绘制手势（在下方选择形状）"
+                I18n.LANG_JA -> "ジェスチャーを描いたとき（下で形を選択）"
                 else -> "a gesture is drawn (pick one below)"
             }
             else -> TRIGGERS[type]?.let { en ->
                 val tr = I18n.t(en)
-                if (c == I18n.LANG_DE || c == I18n.LANG_ZH ||
+                if (c == I18n.LANG_DE || c == I18n.LANG_ZH || c == I18n.LANG_JA ||
                     tr.startsWith("Wi-Fi") || tr.startsWith("WLAN") ||
                     tr.startsWith("Bluetooth") || tr.startsWith("Shizuku") ||
                     tr.startsWith("Do Not Disturb") || tr.startsWith("Не беспокоить") ||
@@ -999,6 +1075,7 @@ object Routines {
                 I18n.LANG_FR -> "le déclencheur s'active"
                 I18n.LANG_IT -> "scatta l'attivatore"
                 I18n.LANG_ZH -> "触发条件满足"
+                I18n.LANG_JA -> "トリガーが発動したとき"
                 else -> "trigger fires"
             }
         }
@@ -1015,6 +1092,7 @@ object Routines {
                 I18n.LANG_FR -> "les $dt"
                 I18n.LANG_IT -> "di $dt"
                 I18n.LANG_ZH -> "在 $dt"
+                I18n.LANG_JA -> "${dt}"
                 else -> "on $dt"
             }
         }
@@ -1029,6 +1107,7 @@ object Routines {
                 I18n.LANG_FR -> "entre $from et $to"
                 I18n.LANG_IT -> "tra le $from e le $to"
                 I18n.LANG_ZH -> "在 $from 至 $to 之间"
+                I18n.LANG_JA -> "$from〜$to の間"
                 else -> "between $from and $to"
             }
         }
@@ -1038,7 +1117,11 @@ object Routines {
         }
         r.optString("after").takeIf { it.isNotEmpty() }?.let { rid ->
             val nm = routineName(rid)
-            qualifiers += if (c == I18n.LANG_ZH) "$nm 之后" else "${gr.afterWord}$nm"
+            qualifiers += when (c) {
+                I18n.LANG_ZH -> "$nm 之后"
+                I18n.LANG_JA -> "${nm}の後"
+                else -> "${gr.afterWord}$nm"
+            }
         }
         r.optString("unless").takeIf { it.isNotEmpty() }?.let { rid ->
             val nm = routineName(rid)
@@ -1051,13 +1134,22 @@ object Routines {
                 I18n.LANG_FR -> "jusqu'à ce que $nm s'exécute"
                 I18n.LANG_IT -> "finché $nm non si avvia"
                 I18n.LANG_ZH -> "直到 $nm 运行"
+                I18n.LANG_JA -> "${nm}が実行されるまで"
                 else -> "until $nm runs"
             }
         }
         r.optJSONObject("between")?.let { b ->
             val s = b.optString("start"); val e = b.optString("end")
-            if (s.isNotEmpty()) qualifiers += if (c == I18n.LANG_ZH) "${routineName(s)} 之后" else gr.afterWord + routineName(s)
-            if (e.isNotEmpty()) qualifiers += if (c == I18n.LANG_ZH) "${routineName(e)} 之前" else gr.beforeWord + routineName(e)
+            if (s.isNotEmpty()) qualifiers += when (c) {
+                I18n.LANG_ZH -> "${routineName(s)} 之后"
+                I18n.LANG_JA -> "${routineName(s)}の後"
+                else -> gr.afterWord + routineName(s)
+            }
+            if (e.isNotEmpty()) qualifiers += when (c) {
+                I18n.LANG_ZH -> "${routineName(e)} 之前"
+                I18n.LANG_JA -> "${routineName(e)}の前"
+                else -> gr.beforeWord + routineName(e)
+            }
         }
         if (r.optBoolean("once")) qualifiers += when (c) {
             I18n.LANG_RU -> "не чаще раза в день"
@@ -1068,16 +1160,21 @@ object Routines {
             I18n.LANG_FR -> "une fois par jour"
             I18n.LANG_IT -> "una volta al giorno"
             I18n.LANG_ZH -> "每天仅一次"
+            I18n.LANG_JA -> "1日1回のみ"
             else -> "once a day"
         }
-        val sep = if (c == I18n.LANG_ZH) "，" else ", "
+        val sep = when (c) {
+            I18n.LANG_ZH -> "，"
+            I18n.LANG_JA -> "、"
+            else -> ", "
+        }
         val whenClause = if (qualifiers.isEmpty()) head else "$head$sep${qualifiers.joinToString(sep)}"
 
         val acts = r.optJSONArray("actions")
         val items = if (acts == null) emptyList() else (0 until acts.length()).map { i ->
             Actions.describe(acts.getJSONObject(i), appName, routineName)
         }
-        val listSep = if (c == I18n.LANG_ZH) "、" else ", "
+        val listSep = if (c == I18n.LANG_ZH || c == I18n.LANG_JA) "、" else ", "
         val doClause = when (items.size) {
             0 -> I18n.t("nothing yet (add an action below)")
             1 -> items[0]
@@ -1116,6 +1213,7 @@ object Routines {
             I18n.LANG_FR -> "Garde le Wi-Fi activé $from–$to (toutes les $mins min) jusqu'au lancement"
             I18n.LANG_IT -> "Mantiene il Wi-Fi attivo $from–$to (ogni $mins min) fino all'avvio"
             I18n.LANG_ZH -> "在 $from–$to 保持 Wi-Fi 开启（每 $mins 分钟检查）直到运行"
+            I18n.LANG_JA -> "$from〜$to の間、実行されるまで Wi-Fi をオンに維持（${mins}分ごとに確認）"
             else -> "Keeps Wi-Fi on $from–$to (checks every $mins min) until it runs"
         }
     }

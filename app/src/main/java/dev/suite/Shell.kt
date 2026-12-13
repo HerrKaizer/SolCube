@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.Context
@@ -124,8 +127,10 @@ object Shell {
         Thread {
             runCatching { SetupPrefs.grantBasicsOnce(context) }
             runCatching { DoublePress.ensure(context, "engine start") }
+            runCatching { Routines.putBackOrphans(context) }
         }.apply { isDaemon = true }.start()
         Components.ensureCtsAssistant(context, "engine start")
+        Components.applyCustomDpIfWanted(context, "engine start")
         notifyStateChanged()
     }
 
@@ -175,6 +180,7 @@ object Shell {
             val wanted = when (k) {
                 Kind.TEMP -> Components.enabled(ctx, Components.KEY_TEMP) || Components.enabled(ctx, Components.KEY_FPS)
                 Kind.CTS -> Components.ctsServiceWanted(ctx)
+                Kind.STATUSBAR -> Components.statusBarDaemonWanted(ctx)
                 else -> Components.enabled(ctx, k.key)
             }
             if (wanted && !paused) start(ctx, k)

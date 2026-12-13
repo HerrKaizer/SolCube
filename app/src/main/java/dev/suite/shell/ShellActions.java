@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import android.content.ComponentName;
@@ -70,6 +73,12 @@ public final class ShellActions {
                     if (apps != null && apps.length() > 0) pkg = apps.optString(0);
                 }
                 openApp(pkg);
+                return true;
+            }
+            case "open_shortcut": {
+                String pkg = a.optString("pkg").trim();
+                String sid = a.optString("shortcutId").trim();
+                if (!pkg.isEmpty() && !sid.isEmpty()) openShortcut(pkg, sid);
                 return true;
             }
             case "close_app":
@@ -214,6 +223,7 @@ public final class ShellActions {
             case "keep_awake": return "off".equals(v) ? "Normal timeout" : "Keep screen on";
             case "extra_dim": return "Extra dim " + v;
             case "grayscale": return "Grayscale " + v;
+            case "hide_status_bar": return "on".equals(v) ? "Status bar hidden" : "Status bar shown";
             case "saver": return "Saver " + v;
             case "boost": return "Boost " + v;
             case "temp_pill": return "Temp pill " + v;
@@ -297,6 +307,10 @@ public final class ShellActions {
             case "close_app": return "App closed";
             case "screenshot": return "Screenshot";
             case "open_app": return "Opened app";
+            case "open_shortcut": {
+                String lbl = a.optString("label").trim();
+                return lbl.isEmpty() ? "Ran shortcut" : lbl;
+            }
             case "open_url": return "Opened link";
             case "revive": return "Apps revived";
             case "go_home": return "Home";
@@ -478,6 +492,8 @@ public final class ShellActions {
                 return getFeature("cts_nav");
             case "power_hold":
                 return getFeature("power_hold");
+            case "hide_status_bar":
+                return getFeature("hide_sb");
         }
         return null;
     }
@@ -549,7 +565,8 @@ public final class ShellActions {
                 setBoost(on);
                 break;
             case "dnd":
-                SysSettings.exec("cmd", "notification", "set_dnd", on ? "on" : "off");
+                // "priority", not "on": the shell's "on" is Total silence, which also mutes media and alarms
+                SysSettings.exec("cmd", "notification", "set_dnd", on ? "priority" : "off");
                 break;
             case "ringer":
                 SysSettings.exec("cmd", "audio", "set-ringer-mode", v.toUpperCase());
@@ -599,6 +616,9 @@ public final class ShellActions {
             case "power_hold":
                 setFeature("power_hold", on ? "on" : "off");
                 break;
+            case "hide_status_bar":
+                setFeature("hide_sb", on ? "on" : "off");
+                break;
         }
     }
 
@@ -642,14 +662,91 @@ public final class ShellActions {
         L.i("gemini_live: fallback VOICE_COMMAND");
     }
 
-    public static void triggerGeminiOverlay() {
-        try {
-            if (CtsTrigger.triggerGeminiOverlay(CtsTrigger.service())) {
-                L.i("gemini_cts: triggered overlay via VoiceInteraction");
-                return;
+    private static final String GOOGLE_PKG = "com.google.android.googlequicksearchbox";
+    private static final String GOOGLE_VIS_DEFAULT =
+            "com.google.android.googlequicksearchbox/com.google.android.voiceinteraction.GsaVoiceInteractionService";
+
+    private static String resolveGoogleVoiceInteractionComponent() {
+        String out = SysSettings.exec("cmd", "package", "query-services", "--brief",
+                "-a", "android.service.voice.VoiceInteractionService");
+        if (out != null) {
+            for (String line : out.split("\n")) {
+                String t = line.trim();
+                if (t.startsWith(GOOGLE_PKG + "/")) return t;
             }
-        } catch (Throwable t) {
-            L.e("gemini_cts VoiceInteraction", t);
+        }
+        return GOOGLE_VIS_DEFAULT;
+    }
+
+    /**
+     * Ensures Google is the active default assistant AND actually bound in
+     * VoiceInteractionManagerService, with screen text/screenshot access enabled.
+     * Fixes devices where toggling Developer Options or OriginOS clears/unbinds
+     * `voice_interaction_service` while `role.ASSISTANT` still lists Google.
+     * Returns: "no-google", "failed", "set" (changed/rebound), or "ok" (already healthy).
+     */
+    public static String ensureGoogleAssistant(boolean forceRebind) {
+        if (!SysSettings.exec("pm", "path", GOOGLE_PKG).startsWith("package:")) return "no-google";
+
+        try {
+            IBinder b = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "package");
+            Object ipm = Class.forName("android.content.pm.IPackageManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, b);
+            ipm.getClass().getMethod("setPackageStoppedState", String.class, boolean.class, int.class).invoke(ipm, GOOGLE_PKG, false, 0);
+        } catch (Throwable ignored) {}
+
+        String cmp = resolveGoogleVoiceInteractionComponent();
+        String role = "android.app.role.ASSISTANT";
+        boolean roleHasG = SysSettings.exec("cmd", "role", "get-role-holders", role).contains(GOOGLE_PKG);
+        String curAssist = SysSettings.get("secure", "assistant");
+        String curVis = SysSettings.get("secure", "voice_interaction_service");
+        String dump = SysSettings.exec("dumpsys", "voiceinteraction");
+        boolean boundG = dump.contains("mComponent=" + GOOGLE_PKG + "/")
+                && !dump.contains("mTemporarilyDisabled: true");
+
+        boolean changed = false;
+        if (!roleHasG || !cmp.equals(curAssist) || !cmp.equals(curVis) || !boundG || forceRebind) {
+            if (roleHasG && (!boundG || forceRebind)) {
+                // Cycling the role forces VoiceInteractionManagerService to rebind when the role holder
+                // stayed listed after Developer Options off/on left the service unbound.
+                SysSettings.exec("cmd", "role", "remove-role-holder", role, GOOGLE_PKG);
+            }
+            SysSettings.exec("cmd", "role", "add-role-holder", role, GOOGLE_PKG);
+            if (!cmp.equals(SysSettings.get("secure", "assistant"))) {
+                SysSettings.put("secure", "assistant", cmp);
+            }
+            if (!cmp.equals(SysSettings.get("secure", "voice_interaction_service"))) {
+                SysSettings.put("secure", "voice_interaction_service", cmp);
+            }
+            boolean nowOk = SysSettings.exec("cmd", "role", "get-role-holders", role).contains(GOOGLE_PKG)
+                    || cmp.equals(SysSettings.get("secure", "voice_interaction_service"));
+            if (!nowOk) return "failed";
+            changed = true;
+        }
+        for (String k : new String[] { "assist_structure_enabled", "assist_screenshot_enabled" }) {
+            if (!"1".equals(SysSettings.get("secure", k))) {
+                SysSettings.put("secure", k, "1");
+                changed = true;
+            }
+        }
+        if (changed) L.i("assistant repaired: " + cmp + " (force=" + forceRebind + ")");
+        return changed ? "set" : "ok";
+    }
+
+    public static void triggerGeminiOverlay() {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (CtsTrigger.triggerGeminiOverlay(CtsTrigger.service())) {
+                    L.i("gemini_cts: triggered overlay via VoiceInteraction" + (attempt > 0 ? " (after repair)" : ""));
+                    return;
+                }
+            } catch (Throwable t) {
+                L.e("gemini_cts VoiceInteraction", t);
+            }
+            if (attempt == 0) {
+                String res = ensureGoogleAssistant(true);
+                if ("no-google".equals(res) || "failed".equals(res)) break;
+                try { Thread.sleep(450); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            }
         }
         String out = SysSettings.exec("cmd", "voiceinteraction", "show");
         if (!out.contains("Error:") && !out.contains("Exception") && !out.contains("Unknown")) {
@@ -658,7 +755,7 @@ public final class ShellActions {
         }
         SysSettings.exec("am", "start", "-f", "0x10000000",
                 "-a", "android.intent.action.ASSIST",
-                "-p", "com.google.android.googlequicksearchbox");
+                "-p", GOOGLE_PKG);
         L.i("gemini_cts: fallback ACTION_ASSIST");
     }
 
@@ -750,6 +847,373 @@ public final class ShellActions {
             SysSettings.exec("monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1");
             L.i("open_app (monkey): " + pkg);
         }
+    }
+
+    /**
+     * Lists enabled static, dynamic, and pinned Android app shortcuts for user 0 from `dumpsys shortcut`.
+     * Returns a JSON array of `{pkg, id, label, resId?, pinned}`.
+     */
+    public static String listShortcutsJson() {
+        JSONArray out = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        String dump = SysSettings.exec("dumpsys", "shortcut");
+        if (dump == null || dump.isEmpty()) return "[]";
+
+        int user = -1;
+        Pattern userPat = Pattern.compile("^\\s*User:\\s*(\\d+)");
+        String[] lines = dump.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            Matcher um = userPat.matcher(line);
+            if (um.find()) {
+                user = Integer.parseInt(um.group(1));
+                continue;
+            }
+            if (user > 0) continue;
+            int idx = line.indexOf("ShortcutInfo {");
+            if (idx < 0) continue;
+            String block = collectBalancedBlock(lines, i, idx + "ShortcutInfo ".length());
+            if (block == null) continue;
+            ShortcutEntry e = parseShortcutBlock(block);
+            if (e == null) continue;
+            if ((e.flags & 0x40) != 0) continue;                  // FLAG_DISABLED
+            if ((e.flags & 0x23) == 0) continue;                  // must be Dynamic (1) | Pinned (2) | Manifest (32)
+            if (e.disabled) continue;
+            if (e.intents == null || e.intents.isEmpty()) continue;
+            if (e.label.isEmpty() && e.resId == 0) continue;
+            String key = e.pkg + "\u0000" + e.id;
+            if (!seen.add(key)) continue;
+            try {
+                JSONObject o = new JSONObject();
+                o.put("pkg", e.pkg);
+                o.put("id", e.id);
+                o.put("label", e.label);
+                if (e.resId != 0) o.put("resId", e.resId);
+                if ((e.flags & 0x02) != 0) o.put("pinned", true);
+                out.put(o);
+            } catch (Exception ignored) {}
+        }
+        return out.toString();
+    }
+
+    /** Launches an Android app shortcut (IShortcutService -> LauncherApps -> parsed intent fallback). */
+    public static void openShortcut(String pkg, String shortcutId) {
+        if (pkg == null || pkg.isEmpty() || shortcutId == null || shortcutId.isEmpty()) return;
+        try {
+            IBinder b = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "package");
+            Object ipm = Class.forName("android.content.pm.IPackageManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, b);
+            ipm.getClass().getMethod("setPackageStoppedState", String.class, boolean.class, int.class).invoke(ipm, pkg, false, 0);
+        } catch (Throwable ignored) {}
+
+        // 1. Direct IShortcutService.startShortcut (preserves typed extras & non-exported targets)
+        if (startShortcutBinder(pkg, shortcutId)) {
+            L.i("open_shortcut (binder): " + pkg + "/" + shortcutId);
+            return;
+        }
+
+        // 2. LauncherApps.startShortcut via shell context
+        if (startShortcutLauncherApps(pkg, shortcutId)) {
+            L.i("open_shortcut (launcher): " + pkg + "/" + shortcutId);
+            return;
+        }
+
+        // 3. Fallback: parse exact Intent + PersistableBundle from shortcut service and start via `am start`
+        String dump = SysSettings.exec("cmd", "shortcut", "get-shortcuts", "--flags", "15", pkg);
+        ShortcutEntry entry = findShortcutInDump(dump, pkg, shortcutId);
+        if (entry == null) {
+            entry = findShortcutInDump(SysSettings.exec("dumpsys", "shortcut"), pkg, shortcutId);
+        }
+        if (entry != null && entry.intents != null && !entry.intents.isEmpty()) {
+            if (launchParsedShortcutIntent(entry.intents, pkg)) {
+                L.i("open_shortcut (intent): " + pkg + "/" + shortcutId);
+                return;
+            }
+        }
+        L.i("open_shortcut failed: " + pkg + "/" + shortcutId);
+    }
+
+    private static boolean startShortcutBinder(String pkg, String shortcutId) {
+        try {
+            IBinder b = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "shortcut");
+            if (b == null) return false;
+            Object svc = Class.forName("android.content.pm.IShortcutService$Stub").getMethod("asInterface", IBinder.class).invoke(null, b);
+            if (svc == null) return false;
+            for (Method m : svc.getClass().getMethods()) {
+                if (!"startShortcut".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length < 5) continue;
+                Object[] args = new Object[pts.length];
+                int strIdx = 0;
+                for (int i = 0; i < pts.length; i++) {
+                    if (pts[i] == String.class) {
+                        if (strIdx == 0) args[i] = "com.android.shell";
+                        else if (strIdx == 1) args[i] = pkg;
+                        else if (strIdx == 2) args[i] = shortcutId;
+                        else args[i] = null;
+                        strIdx++;
+                    } else if (pts[i] == int.class) {
+                        args[i] = 0;
+                    } else if (pts[i] == boolean.class) {
+                        args[i] = false;
+                    } else {
+                        args[i] = null;
+                    }
+                }
+                Object res = m.invoke(svc, args);
+                if (res instanceof Boolean && (Boolean) res) return true;
+                if (m.getReturnType() == void.class) return true;
+            }
+        } catch (Throwable t) {
+            L.i("open_shortcut binder unavailable: " + (t.getCause() != null ? t.getCause() : t));
+        }
+        return false;
+    }
+
+    private static boolean startShortcutLauncherApps(String pkg, String shortcutId) {
+        try {
+            android.content.Context sc = shellCtx;
+            if (sc == null) {
+                sc = MixUserService.shellContext(null);
+                shellCtx = sc;
+            }
+            if (sc == null) return false;
+            android.content.pm.LauncherApps la = sc.getSystemService(android.content.pm.LauncherApps.class);
+            if (la == null) return false;
+            la.startShortcut(pkg, shortcutId, null, null, android.os.Process.myUserHandle());
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static final class ShortcutEntry {
+        String pkg = "";
+        String id = "";
+        String label = "";
+        int resId;
+        int flags;
+        boolean disabled;
+        String intents = "";
+    }
+
+    private static ShortcutEntry findShortcutInDump(String dump, String targetPkg, String targetId) {
+        if (dump == null || dump.isEmpty()) return null;
+        int user = -1;
+        Pattern userPat = Pattern.compile("^\\s*User:\\s*(\\d+)");
+        String[] lines = dump.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            Matcher um = userPat.matcher(line);
+            if (um.find()) {
+                user = Integer.parseInt(um.group(1));
+                continue;
+            }
+            if (user > 0) continue;
+            int idx = line.indexOf("ShortcutInfo {");
+            if (idx < 0) continue;
+            String block = collectBalancedBlock(lines, i, idx + "ShortcutInfo ".length());
+            if (block == null) continue;
+            ShortcutEntry e = parseShortcutBlock(block);
+            if (e != null && targetPkg.equals(e.pkg) && targetId.equals(e.id)) return e;
+        }
+        return null;
+    }
+
+    private static String collectBalancedBlock(String[] lines, int startLine, int startCol) {
+        StringBuilder sb = new StringBuilder();
+        int depth = 0;
+        boolean started = false;
+        for (int li = startLine; li < lines.length && li < startLine + 40; li++) {
+            String line = lines[li];
+            int j = (li == startLine) ? startCol : 0;
+            for (; j < line.length(); j++) {
+                char ch = line.charAt(j);
+                sb.append(ch);
+                if (ch == '{') { depth++; started = true; }
+                else if (ch == '}') {
+                    depth--;
+                    if (started && depth == 0) return sb.toString();
+                }
+            }
+            sb.append('\n');
+        }
+        return started ? sb.toString() : null;
+    }
+
+    private static ShortcutEntry parseShortcutBlock(String block) {
+        String id = extractBetween(block, "id=", ", flags=");
+        if (id == null || id.isEmpty()) return null;
+
+        Matcher pm = Pattern.compile("(?:^|[\\n,]\\s*)packageName=([^\\n,}]+)").matcher(block);
+        if (!pm.find()) return null;
+        String pkg = pm.group(1).trim();
+        if (pkg.isEmpty()) return null;
+
+        ShortcutEntry e = new ShortcutEntry();
+        e.id = id.trim();
+        e.pkg = pkg;
+
+        Matcher fm = Pattern.compile("flags=0x([0-9a-fA-F]+)").matcher(block);
+        if (fm.find()) {
+            try { e.flags = (int) Long.parseLong(fm.group(1), 16); } catch (NumberFormatException ignored) {}
+        }
+
+        Matcher dm = Pattern.compile("(?:^|[\\n,]\\s*)disabledReason=([^\\n,}]+)").matcher(block);
+        if (dm.find()) {
+            String dr = dm.group(1).trim();
+            if (!dr.isEmpty() && !dr.equals("[Not disabled]") && !dr.equals("0")) {
+                e.disabled = true;
+            }
+        }
+
+        String shortLbl = null;
+        int shortResId = 0;
+        Matcher sm = Pattern.compile("(?:^|[\\n,]\\s*)shortLabel=(.*?), resId=(-?\\d+)").matcher(block);
+        if (sm.find()) {
+            shortLbl = sm.group(1).trim();
+            try { shortResId = Integer.parseInt(sm.group(2)); } catch (NumberFormatException ignored) {}
+        }
+        String longLbl = null;
+        int longResId = 0;
+        Matcher lm = Pattern.compile("(?:^|[\\n,]\\s*)longLabel=(.*?), resId=(-?\\d+)").matcher(block);
+        if (lm.find()) {
+            longLbl = lm.group(1).trim();
+            try { longResId = Integer.parseInt(lm.group(2)); } catch (NumberFormatException ignored) {}
+        }
+
+        String picked = (shortLbl != null && !shortLbl.isEmpty() && !"null".equals(shortLbl)) ? shortLbl
+                : (longLbl != null && !longLbl.isEmpty() && !"null".equals(longLbl)) ? longLbl : "";
+        e.label = picked;
+        if (e.label.isEmpty()) {
+            e.resId = shortResId != 0 ? shortResId : longResId;
+        }
+
+        Matcher im = Pattern.compile("(?:^|[\\n,]\\s*)intents=\\[").matcher(block);
+        if (im.find()) {
+            int start = im.end() - 1;   // points at '['
+            int depth = 0;
+            for (int j = start; j < block.length(); j++) {
+                char ch = block.charAt(j);
+                if (ch == '[') depth++;
+                else if (ch == ']') {
+                    depth--;
+                    if (depth == 0) {
+                        e.intents = block.substring(start + 1, j).trim();
+                        break;
+                    }
+                }
+            }
+        }
+        return e;
+    }
+
+    private static String extractBetween(String s, String prefix, String suffix) {
+        int a = s.indexOf(prefix);
+        if (a < 0) return null;
+        a += prefix.length();
+        int b = s.indexOf(suffix, a);
+        if (b < 0) return null;
+        return s.substring(a, b);
+    }
+
+    private static boolean launchParsedShortcutIntent(String intentsStr, String defaultPkg) {
+        int intentPos = intentsStr.lastIndexOf("Intent {");
+        if (intentPos < 0) return false;
+        int braceStart = intentPos + "Intent ".length();
+        int depth = 0;
+        int braceEnd = -1;
+        for (int j = braceStart; j < intentsStr.length(); j++) {
+            char ch = intentsStr.charAt(j);
+            if (ch == '{') depth++;
+            else if (ch == '}') {
+                depth--;
+                if (depth == 0) { braceEnd = j; break; }
+            }
+        }
+        if (braceEnd < 0) return false;
+        String body = intentsStr.substring(braceStart + 1, braceEnd).trim();
+        String after = intentsStr.substring(braceEnd + 1).trim();
+
+        String act = null, dat = null, typ = null, pkg = null, cmp = null;
+        List<String> cats = new ArrayList<>();
+        int flg = 0;
+
+        for (String tok : body.split("\\s+")) {
+            if (tok.startsWith("act=")) act = tok.substring(4);
+            else if (tok.startsWith("dat=")) dat = tok.substring(4);
+            else if (tok.startsWith("typ=")) typ = tok.substring(4);
+            else if (tok.startsWith("pkg=")) pkg = tok.substring(4);
+            else if (tok.startsWith("cmp=")) cmp = tok.substring(4);
+            else if (tok.startsWith("flg=0x")) {
+                try { flg = (int) Long.parseLong(tok.substring(6), 16); } catch (NumberFormatException ignored) {}
+            } else if (tok.startsWith("cat=[") && tok.endsWith("]")) {
+                for (String c : tok.substring(5, tok.length() - 1).split(",")) {
+                    if (!c.trim().isEmpty()) cats.add(c.trim());
+                }
+            }
+        }
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add("am");
+        cmd.add("start");
+        cmd.add("-f");
+        cmd.add("0x" + Integer.toHexString(flg | 0x10000000));
+        if (act != null && !act.isEmpty()) { cmd.add("-a"); cmd.add(act); }
+        for (String c : cats) { cmd.add("-c"); cmd.add(c); }
+        if (dat != null && !dat.isEmpty()) { cmd.add("-d"); cmd.add(dat); }
+        if (typ != null && !typ.isEmpty()) { cmd.add("-t"); cmd.add(typ); }
+        if (cmp != null && !cmp.isEmpty()) {
+            cmd.add("-n");
+            cmd.add(cmp);
+        } else if (pkg != null && !pkg.isEmpty()) {
+            cmd.add("-p");
+            cmd.add(pkg);
+        } else if (defaultPkg != null && !defaultPkg.isEmpty() && act != null) {
+            cmd.add("-p");
+            cmd.add(defaultPkg);
+        }
+
+        // Parse trailing /PersistableBundle[{k=v, ...}]
+        if (after.startsWith("/PersistableBundle[{")) {
+            int pbEnd = after.indexOf("}]");
+            if (pbEnd > "/PersistableBundle[{".length()) {
+                String kvStr = after.substring("/PersistableBundle[{".length(), pbEnd);
+                for (String entry : splitTopLevel(kvStr)) {
+                    int eq = entry.indexOf('=');
+                    if (eq <= 0) continue;
+                    String k = entry.substring(0, eq).trim();
+                    String v = entry.substring(eq + 1).trim();
+                    if (k.isEmpty() || "null".equals(v)) continue;
+                    if ("true".equals(v) || "false".equals(v)) {
+                        cmd.add("--ez"); cmd.add(k); cmd.add(v);
+                    } else if (v.matches("-?(?:0|[1-9]\\d{0,8})")) {
+                        cmd.add("--ei"); cmd.add(k); cmd.add(v);
+                    } else {
+                        cmd.add("--es"); cmd.add(k); cmd.add(v);
+                    }
+                }
+            }
+        }
+
+        String res = SysSettings.exec(cmd.toArray(new String[0]));
+        return res != null && !res.contains("Error:") && !res.contains("Exception");
+    }
+
+    private static List<String> splitTopLevel(String s) {
+        List<String> parts = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '{' || ch == '[') depth++;
+            else if (ch == '}' || ch == ']') depth = Math.max(0, depth - 1);
+            else if (ch == ',' && depth == 0) {
+                parts.add(s.substring(start, i));
+                start = i + 1;
+            }
+        }
+        if (start < s.length()) parts.add(s.substring(start));
+        return parts;
     }
 
     public static void closeSpecificApps(JSONArray apps) {
@@ -1231,6 +1695,39 @@ public final class ShellActions {
         } catch (Throwable t) {
             return new TaskHit("", "", -1);
         }
+    }
+
+    private static Method allRootTasks;
+
+    /**
+     * True while {@code pkg} still has a visible, non-floating task on screen: a mini (freeform)
+     * window or picture-in-picture on top takes focus, but the app behind it hasn't been left.
+     */
+    public static boolean stillOnScreen(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        try {
+            initAtm();
+            if (allRootTasks == null) allRootTasks = atm.getClass().getMethod("getAllRootTaskInfos");
+            java.util.List<?> tasks = (java.util.List<?>) allRootTasks.invoke(atm);
+            if (tasks == null) return false;
+            for (Object t : tasks) {
+                Class<?> c = t.getClass();
+                if (!c.getField("isVisible").getBoolean(t)) continue;
+                ComponentName top = (ComponentName) c.getField("topActivity").get(t);
+                if (top == null || !pkg.equals(top.getPackageName())) continue;
+                int mode = 0;
+                try {
+                    Object cfg = c.getField("configuration").get(t);
+                    Object wc = cfg.getClass().getField("windowConfiguration").get(cfg);
+                    mode = (int) wc.getClass().getMethod("getWindowingMode").invoke(wc);
+                } catch (Throwable ignored) { }
+                if (mode == 2 || mode == 5) continue;   // PINNED / FREEFORM: the app itself is the floating one
+                return true;
+            }
+        } catch (Throwable t) {
+            L.e("stillOnScreen", t);
+        }
+        return false;
     }
 
     private static void initWmPm() throws Exception {

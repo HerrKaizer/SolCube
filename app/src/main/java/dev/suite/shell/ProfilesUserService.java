@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import dev.suite.ISolCubeService;
@@ -43,6 +46,7 @@ public class ProfilesUserService extends ISolCubeService.Stub {
     private volatile String activeName = "";
     private volatile String activeApp = "";
     private volatile boolean activeRestore = true;
+    private volatile boolean activeShowPill = true;
     private volatile boolean activePillActions;
     private final Map<String, String> saved = new LinkedHashMap<>();
     private long goneSince;
@@ -133,6 +137,8 @@ public class ProfilesUserService extends ISolCubeService.Stub {
                                 if (lock && "off".equals(saved.get("nfc"))) {
                                     if (lockedSince == 0) lockedSince = now;
                                     else if (now - lockedSince >= LOCK_NFC_MS) exitActive("locked 3 min");
+                                } else if (!lock && ShellActions.stillOnScreen(activeApp)) {
+                                    goneSince = 0;          // a mini window took focus; the app is still up behind it
                                 } else if (!lock) {
                                     if (goneSince == 0) goneSince = now;
                                     else if (now - goneSince >= LEAVE_DEBOUNCE_MS) exitActive("left " + activeApp);
@@ -188,6 +194,8 @@ public class ProfilesUserService extends ISolCubeService.Stub {
         activeRestore = p.optBoolean("restoreOnExit", true);
         saved.clear();
         goneSince = 0;
+        // launch grace: while an app starts, a splash / game-mode window can hold focus for ~1 s
+        suppressLeaveUntil = Math.max(suppressLeaveUntil, System.currentTimeMillis() + 3000);
         lockedSince = 0;
         JSONArray actions = p.optJSONArray("actions");
         boolean onlyIfNeeded = p.optBoolean("onlyIfNeeded", false);
@@ -209,11 +217,13 @@ public class ProfilesUserService extends ISolCubeService.Stub {
                 return;
             }
         }
+        boolean showPill = p.optBoolean("pill", true);
         boolean pillActions = p.has("pillActions") ? p.optBoolean("pillActions") : isNfcOnly(actions);
+        activeShowPill = showPill;
         activePillActions = pillActions;
         boolean hasCustomNotice = hasAction(actions, "notice");
         L.i("▶ " + activeName + " (" + hit.pkg + ")");
-        if (!pillActions && !hasCustomNotice && !activeName.isEmpty()) SysSettings.notice(activeName, true);
+        if (showPill && !pillActions && !hasCustomNotice && !activeName.isEmpty()) SysSettings.notice(activeName, true);
 
         if (actions == null) return;
         for (int i = 0; i < actions.length(); i++) {
@@ -225,7 +235,7 @@ public class ProfilesUserService extends ISolCubeService.Stub {
             if ("launch_bg".equals(type)) {
                 JSONArray apps = a.optJSONArray("apps");
                 if (apps != null && apps.length() > 0) {
-                    boolean showAct = pillActions;
+                    boolean showAct = showPill && pillActions;
                     suppressLeaveUntil = System.currentTimeMillis() + 4000;
                     new Thread(() -> {
                         try {
@@ -241,12 +251,12 @@ public class ProfilesUserService extends ISolCubeService.Stub {
                 continue;
             }
             if (("boost".equals(type) || "saver".equals(type)) && isGame(hit.pkg)) {
-                powerModeAfterGameCube(a, type, activeId, pillActions);
+                powerModeAfterGameCube(a, type, activeId, showPill && pillActions);
                 continue;
             }
             try {
                 if (ShellActions.runInstant(a, hit, hit.pkg)) {
-                    if (pillActions) {
+                    if (showPill && pillActions) {
                         String msg = ShellActions.instantNotice(a);
                         if (msg != null) SysSettings.notice(msg, true);
                     }
@@ -258,7 +268,7 @@ public class ProfilesUserService extends ISolCubeService.Stub {
                 if (!cur.equals(target)) {
                     if (activeRestore && !saved.containsKey(type)) saved.put(type, cur);
                     ShellActions.write(type, target);
-                    if (pillActions) {
+                    if (showPill && pillActions) {
                         String msg = ShellActions.actionNotice(type, a.optString("value"));
                         if (msg != null) SysSettings.notice(msg, true);
                     }
@@ -323,13 +333,13 @@ public class ProfilesUserService extends ISolCubeService.Stub {
         L.i("■ " + activeName + " (" + why + ")");
         // Only say "<name> off" when leaving actually puts something back.
         if (activeRestore && !saved.isEmpty()) {
-            if (!activePillActions && !activeName.isEmpty()) SysSettings.notice(activeName + " off", true);
+            if (activeShowPill && !activePillActions && !activeName.isEmpty()) SysSettings.notice(activeName + " off", true);
             java.util.List<Map.Entry<String, String>> entries = new java.util.ArrayList<>(saved.entrySet());
             for (int i = entries.size() - 1; i >= 0; i--) {
                 Map.Entry<String, String> e = entries.get(i);
                 try {
                     ShellActions.write(e.getKey(), e.getValue());
-                    if (activePillActions) {
+                    if (activeShowPill && activePillActions) {
                         String msg = ShellActions.restoredNotice(e.getKey(), e.getValue());
                         if (msg != null) SysSettings.notice(msg, true);
                     }
@@ -343,6 +353,7 @@ public class ProfilesUserService extends ISolCubeService.Stub {
         activeId = "";
         activeName = "";
         activeApp = "";
+        activeShowPill = true;
         activePillActions = false;
         goneSince = 0;
         lockedSince = 0;

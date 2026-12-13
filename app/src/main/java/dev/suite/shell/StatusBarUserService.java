@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import android.os.Binder;
@@ -16,7 +19,10 @@ import dev.suite.ISolCubeService;
  */
 public class StatusBarUserService extends ISolCubeService.Stub {
 
+    public static final int DISABLE_NOTIFICATION_ICONS = 0x00020000;
     public static final int DISABLE_SYSTEM_INFO = 0x00100000;
+    public static final int DISABLE_CLOCK = 0x00800000;
+    public static final int DISABLE_LOCK_BAR = DISABLE_SYSTEM_INFO | DISABLE_NOTIFICATION_ICONS | DISABLE_CLOCK;
 
     private static final String TAG_PKG = "com.android.shell";
 
@@ -26,7 +32,9 @@ public class StatusBarUserService extends ISolCubeService.Stub {
     private volatile boolean dead;
     private volatile boolean screenPushed;   // SolCube pushes screen on/off/unlock (see command)
     private volatile boolean hideLock;
+    private volatile boolean hideAlways;
     private volatile int lastFlags = -1;
+    private volatile long lastApplyMs;
     private volatile boolean lastLocked;
     private volatile Thread watcher;
 
@@ -41,10 +49,11 @@ public class StatusBarUserService extends ISolCubeService.Stub {
         if (dead) return;
         try {
             JSONObject o = (json == null || json.isEmpty()) ? new JSONObject() : new JSONObject(json);
-            hideLock = o.optBoolean("hideLock", true);
+            hideLock = o.optBoolean("hideLock", false);
+            hideAlways = o.optBoolean("hideAlways", false);
             synchronized (lock) {
                 recomputeLocked(false);
-                if (hideLock && !dead) {
+                if ((hideLock || hideAlways) && !dead) {
                     if (watcher == null || !watcher.isAlive()) {
                         Thread t = new Thread(this::watchLoop, "sb-loop");
                         t.setDaemon(true);
@@ -69,6 +78,7 @@ public class StatusBarUserService extends ISolCubeService.Stub {
             o.put("ok", !dead);
             o.put("running", !dead);   // same key as the other services (Diagnostics)
             o.put("hideLock", hideLock);
+            o.put("hideAlways", hideAlways);
             o.put("flags", lastFlags);
             o.put("locked", lastLocked);
             JSONArray log = new JSONArray();
@@ -85,8 +95,23 @@ public class StatusBarUserService extends ISolCubeService.Stub {
         if (dead) return "";
         if (cmd.startsWith("screen ")) {   // pushed by SolCube on screen on/off/unlock
             screenPushed = true;
+            boolean isOn = "screen on".equals(cmd);
             synchronized (lock) {
-                recomputeLocked(false);
+                recomputeLocked(isOn);
+            }
+            if (isOn) {
+                // OriginOS Keyguard can rebuild its status bar shortly after SCREEN_ON; re-assert cleanly.
+                Thread re = new Thread(() -> {
+                    for (long wait : new long[]{120L, 250L}) {
+                        try { Thread.sleep(wait); } catch (InterruptedException e) { return; }
+                        if (dead || (!hideLock && !hideAlways)) return;
+                        synchronized (lock) {
+                            if (hideAlways || isKeyguardLockedNow() || !isInteractiveNow()) recomputeLocked(true);
+                        }
+                    }
+                }, "sb-reassert");
+                re.setDaemon(true);
+                re.start();
             }
             Thread t = watcher;
             if (t != null) t.interrupt();   // wakes the loop so it picks its new pace
@@ -113,6 +138,7 @@ public class StatusBarUserService extends ISolCubeService.Stub {
         if (t != null) t.interrupt();
         try {
             applyFlags(0);
+            applyFlagsFallbackCmd(0);
         } catch (Throwable e) {
             L.e("destroy applyFlags", e);
         }
@@ -121,17 +147,27 @@ public class StatusBarUserService extends ISolCubeService.Stub {
     }
 
     private void watchLoop() {
-        while (!dead && hideLock && Thread.currentThread() == watcher) {
+        while (!dead && (hideLock || hideAlways) && Thread.currentThread() == watcher) {
             boolean locked;
             boolean interactive;
             synchronized (lock) {
-                locked = recomputeLocked(false);
                 interactive = isInteractiveNow();
+                long now = System.currentTimeMillis();
+                boolean refresh = (interactive && lastLocked && (now - lastApplyMs >= 1000L))
+                        || (hideAlways && interactive && (now - lastApplyMs >= 10_000L));
+                locked = recomputeLocked(refresh);
             }
-            // Fast only while the lock screen is showing (unlock must bring the icons back at once);
-            // screen off or unlocked only needs to catch the next lock, 1 s is plenty.
-            // Once SolCube pushes unlock events, the lock screen needs only a slower safety poll.
-            long delay = (interactive && locked) ? (screenPushed ? 600L : 150L) : 1000L;
+            // Fast only during the few seconds the lock screen is lit (fast restore on unlock);
+            // when unlocked or screen-off, screenReceiver pushes on/off/unlock immediately so a
+            // slow safety poll keeps battery overhead near zero.
+            long delay;
+            if (interactive && locked && hideLock) {
+                delay = 120L;
+            } else if (!interactive) {
+                delay = screenPushed ? 10_000L : 2_000L;
+            } else {
+                delay = screenPushed ? 5_000L : 1_000L;
+            }
             try {
                 Thread.sleep(delay);
             } catch (InterruptedException ignored) {
@@ -142,15 +178,42 @@ public class StatusBarUserService extends ISolCubeService.Stub {
 
     private boolean recomputeLocked(boolean force) {
         if (dead) return false;
-        boolean locked = hideLock && (!isInteractiveNow() || isKeyguardLockedNow());
+        boolean locked = !isInteractiveNow() || isKeyguardLockedNow();
         lastLocked = locked;
-        int flags = locked ? DISABLE_SYSTEM_INFO : 0;
+        boolean wantHide = hideAlways || (hideLock && locked);
+        int flags = wantHide ? DISABLE_LOCK_BAR : 0;
         if (force || flags != lastFlags) {
+            boolean wasHidden = lastFlags > 0;
             applyFlags(flags);
+            if (flags == 0 && wasHidden) {
+                // OriginOS SystemUI can leave system/notification icons hidden when clearing all
+                // flags while unlocked (clock returns, right icons stay stuck until lock/unlock).
+                // Nudging via `cmd statusbar send-disable-flag none` + a short re-assert snaps them back.
+                applyFlagsFallbackCmd(0);
+                scheduleUnlockRestoreNudge();
+            }
+            boolean changed = flags != lastFlags;
             lastFlags = flags;
-            L.i("flags=0x" + Integer.toHexString(flags) + " locked=" + locked);
+            lastApplyMs = System.currentTimeMillis();
+            if (changed) L.i("flags=0x" + Integer.toHexString(flags) + " locked=" + locked + " always=" + hideAlways);
         }
         return locked;
+    }
+
+    private void scheduleUnlockRestoreNudge() {
+        Thread t = new Thread(() -> {
+            for (long wait : new long[]{160L, 420L}) {
+                try { Thread.sleep(wait); } catch (InterruptedException e) { return; }
+                if (dead) return;
+                synchronized (lock) {
+                    if (hideAlways || (hideLock && (!isInteractiveNow() || isKeyguardLockedNow()))) return;
+                    applyFlags(0);
+                    applyFlagsFallbackCmd(0);
+                }
+            }
+        }, "sb-restore");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void applyFlags(int flags) {
@@ -180,8 +243,12 @@ public class StatusBarUserService extends ISolCubeService.Stub {
 
     private static void applyFlagsFallbackCmd(int flags) {
         try {
-            SysSettings.exec("cmd", "statusbar", "send-disable-flag",
-                flags != 0 ? "system-icons" : "none");
+            if (flags != 0) {
+                SysSettings.exec("cmd", "statusbar", "send-disable-flag",
+                    "system-icons", "notification-icons", "clock");
+            } else {
+                SysSettings.exec("cmd", "statusbar", "send-disable-flag", "none");
+            }
         } catch (Throwable t) {
             L.e("disable cmd", t);
         }

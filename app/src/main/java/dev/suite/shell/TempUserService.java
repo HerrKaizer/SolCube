@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import dev.suite.ISolCubeService;
@@ -15,6 +18,7 @@ import java.util.regex.Pattern;
  */
 public class TempUserService extends ISolCubeService.Stub {
     private static final Pattern HAL_TEMP = Pattern.compile("mValue=([0-9.]+),\\s*mType=(\\d+)");
+    private static final int STRATUM_CEIL = 147;
 
     private long prevTotal = -1, prevIdle = -1;
     private int lastCpu = -1, lastGpu = -1;
@@ -135,7 +139,7 @@ public class TempUserService extends ISolCubeService.Stub {
             try {
                 int deg = Math.round(Float.parseFloat(m.group(1)));
                 int type = Integer.parseInt(m.group(2));
-                if (deg < 1 || deg > 150) continue;
+                if (deg < 1 || deg > STRATUM_CEIL) continue;
                 if (type == 0) cpuMax = Math.max(cpuMax, deg);
                 else if (type == 1) gpuMax = Math.max(gpuMax, deg);
             } catch (NumberFormatException ignored) {}
@@ -155,20 +159,20 @@ public class TempUserService extends ISolCubeService.Stub {
     // counts since the last one and clears them; the busiest layer of the app in front wins (a game
     // draws into a SurfaceView layer named after it). No match: every frame on screen.
     // (The flip counter, transaction 1013, and `--latency` give nothing to shell on OriginOS 7.)
-    private long fpsSince = 0;
+    private long cadenceMark = 0;
 
     private int readFps() {
         long now = System.nanoTime();
-        if (fpsSince == 0) {
+        if (cadenceMark == 0) {
             SysSettings.exec("dumpsys", "SurfaceFlinger", "--timestats", "-enable");
             SysSettings.exec("dumpsys", "SurfaceFlinger", "--timestats", "-clear");
-            fpsSince = now;
+            cadenceMark = now;
             return -1;
         }
         String out = SysSettings.exec("dumpsys", "SurfaceFlinger", "--timestats", "-dump");
         SysSettings.exec("dumpsys", "SurfaceFlinger", "--timestats", "-clear");
-        double sec = (now - fpsSince) / 1e9;
-        fpsSince = now;
+        double sec = (now - cadenceMark) / 1e9;
+        cadenceMark = now;
         if (sec < 0.3) return -1;
         String pkg = ShellActions.frontTask().pkg;
         int global = -1, best = -1;
@@ -187,8 +191,8 @@ public class TempUserService extends ISolCubeService.Stub {
     }
 
     private void stopFps() {
-        if (fpsSince == 0) return;
-        fpsSince = 0;
+        if (cadenceMark == 0) return;
+        cadenceMark = 0;
         SysSettings.exec("dumpsys", "SurfaceFlinger", "--timestats", "-disable");
     }
 

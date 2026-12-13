@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.Context
@@ -47,11 +50,11 @@ object GestureStore {
             ?: custom(ctx).firstOrNull { it.first == id }?.second
             ?: I18n.t("(deleted gesture)")
 
-    /** Picker groups for one or two fingers: (header, [(id, name)]). One finger has no swipes. */
+    /** Picker groups for one finger, two fingers, or 4-finger swipe intake: (header, [(id, name)]). */
     fun groups(ctx: Context, fingers: Int = 2): List<Pair<String, List<Pair<String, String>>>> {
         fun g(a: Array<Array<String>>) = a.map { it[0] to I18n.t(it[1]) }
         val out = mutableListOf<Pair<String, List<Pair<String, String>>>>()
-        if (fingers == 2) out += I18n.t("Swipes") to g(Gestures.SWIPES)
+        if (fingers != 1) out += I18n.t("Swipes") to g(Gestures.SWIPES)
         out += I18n.t("Shapes") to g(Gestures.SHAPES)
         out += I18n.t("Digits") to g(Gestures.DIGITS)
         val c = custom(ctx)
@@ -59,7 +62,11 @@ object GestureStore {
         return out
     }
 
-    fun fingersText(f: Int) = I18n.t(if (f == 1) "one finger" else "two fingers")
+    fun fingersText(f: Int) = I18n.t(when (f) {
+        1 -> "one finger"
+        4 -> "after 4-finger swipe"
+        else -> "two fingers"
+    })
 
     /** Why this gesture can't be drawn with one finger (null = it can). */
     fun oneFingerWhy(ctx: Context, id: String): String? {
@@ -144,7 +151,7 @@ object GestureStore {
      */
     fun recognize(ctx: Context, d: List<FloatArray>, minSwipe: Float, fingers: Int = 2): Gestures.Result {
         if (fingers == 1 && !Gestures.closed(d)) return Gestures.Result()
-        if (fingers == 2) Gestures.swipe(d, minSwipe)?.let { sw ->
+        if (fingers != 1) Gestures.swipe(d, minSwipe)?.let { sw ->
             return Gestures.Result().apply { id = sw; closest = sw; score = 1f }
         }
         if (Gestures.straight(d)) return Gestures.Result()

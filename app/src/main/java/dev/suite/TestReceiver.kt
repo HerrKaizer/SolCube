@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.BroadcastReceiver
@@ -16,6 +19,9 @@ object RenderTest {
     /** Glass panes at this nesting level or deeper are drawn flat (0 = all, 3 = none). Test only. */
     @Volatile var flatGlassFrom = 3
     @Volatile var rebuild: (() -> Unit)? = null
+    /** FPS pill shows a random number in this range, new each second, until [demoFpsUntil] (elapsedRealtime). Test only. */
+    @Volatile var demoFps: IntRange? = null
+    @Volatile var demoFpsUntil = 0L
 }
 
 class TestReceiver : BroadcastReceiver() {
@@ -31,6 +37,7 @@ class TestReceiver : BroadcastReceiver() {
             "cts_button" -> if (Components.ctsButton(ctx)) "on" else "off"
             "cts_nav" -> if (Components.ctsNav(ctx)) "on" else "off"
             "power_hold" -> if (Components.holdAction(ctx)) "on" else "off"
+            "hide_sb" -> if (Components.enabled(ctx, Components.KEY_SB_HIDE)) "on" else "off"
             "stream" -> when {
                 Components.read(Shell.Kind.STREAM)?.optBoolean("streaming") == true -> "on"
                 Components.enabled(ctx, Components.KEY_STREAM) -> "wide"
@@ -51,6 +58,7 @@ class TestReceiver : BroadcastReceiver() {
                 "cts_button" -> Components.setCtsTrigger(ctx, Components.KEY_CTS_BUTTON, on)
                 "cts_nav" -> Components.setCtsTrigger(ctx, Components.KEY_CTS_NAV, on)
                 "power_hold" -> Components.setCtsTrigger(ctx, Components.KEY_HOLD_ACT, on)
+                "hide_sb" -> Components.setStatusBarHidden(ctx, on)
                 "stream" -> when (value ?: if (on) "on" else "off") {
                     "on" -> {
                         val wideOk = if (!Components.enabled(ctx, Components.KEY_STREAM)) {
@@ -87,6 +95,18 @@ class TestReceiver : BroadcastReceiver() {
         Thread {
             try {
                 when (intent.action) {
+                    // am broadcast -n dev.suite/.TestReceiver -a dev.suite.UNLOCK_EMERG --ez on true
+                    "dev.suite.UNLOCK_EMERG" -> {
+                        val on = intent.getBooleanExtra("on", true)
+                        EmergencyLock.setUnlocked(ctx, on)
+                        pending.resultData = if (EmergencyLock.isUnlocked(ctx)) "unlocked" else "hidden"
+                    }
+                    // am broadcast -n dev.suite/.TestReceiver -a dev.suite.DEMO_FPS --ei min 108 --ei max 119 --ei secs 120  (secs 0 = off)
+                    "dev.suite.DEMO_FPS" -> {
+                        val lo = intent.getIntExtra("min", 108); val hi = maxOf(lo, intent.getIntExtra("max", 119))
+                        RenderTest.demoFps = lo..hi
+                        RenderTest.demoFpsUntil = android.os.SystemClock.elapsedRealtime() + intent.getIntExtra("secs", 120) * 1000L
+                    }
                     "dev.suite.TEST_CTS" -> Shell.service(Shell.Kind.CTS)?.command("test $ms")
                     // am broadcast -n dev.suite/.TestReceiver -a dev.suite.RT_STATUS  → logcat tag SolCube
                     // am broadcast -n dev.suite/.TestReceiver -a dev.suite.RT_RUN --es id work

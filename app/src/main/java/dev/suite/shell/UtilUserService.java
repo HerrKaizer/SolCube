@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import android.content.ComponentName;
@@ -98,6 +101,9 @@ public class UtilUserService extends ISolCubeService.Stub {
                 SysSettings.exec("am", "set-standby-bucket", "dev.suite", "active");
                 return "ok";
             }
+            if (cmd.equals("routines-orphans")) {   // all routines off: put back what a "Back to before" was waiting for
+                return "put back " + RoutinesUserService.restoreOrphansSaved();
+            }
             if (cmd.equals("grant-basics")) {
                 // Once, right after the engine first connects: what a user would otherwise have to grant by hand.
                 // (Accessibility is switched on separately, only while a feature needs it.)
@@ -109,25 +115,26 @@ public class UtilUserService extends ISolCubeService.Stub {
                 return "ok";
             }
             if (cmd.equals("cts-assistant")) {
-                // Circle to Search only works with Google as the default digital assistant and with
-                // "Use text from screen" / "Use screenshot" on. vivo ships Jovi there and hides the page.
-                String g = "com.google.android.googlequicksearchbox";
-                if (!SysSettings.exec("pm", "path", g).startsWith("package:")) return "no-google";
-                boolean changed = false;
-                String role = "android.app.role.ASSISTANT";
-                if (!SysSettings.exec("cmd", "role", "get-role-holders", role).contains(g)) {
-                    SysSettings.exec("cmd", "role", "add-role-holder", role, g);
-                    if (!SysSettings.exec("cmd", "role", "get-role-holders", role).contains(g)) return "failed";
-                    changed = true;
-                }
-                for (String k : new String[] { "assist_structure_enabled", "assist_screenshot_enabled" }) {
-                    if (!"1".equals(SysSettings.get("secure", k))) { SysSettings.put("secure", k, "1"); changed = true; }
-                }
-                if (changed) L.i("Google set as default assistant with screen access");
-                return changed ? "set" : "ok";
+                // Circle to Search & Gemini CTS need Google bound as the active VoiceInteractionService
+                // with screen text/screenshot access on (toggling Dev Options or OriginOS can unbind it).
+                return ShellActions.ensureGoogleAssistant(false);
             }
             if (cmd.equals("cts")) {   // Circle to Search straight away (no ripple: the listener isn't running)
-                return CtsTrigger.trigger(CtsTrigger.service(), 1) ? "ok" : "failed";
+                if (CtsTrigger.trigger(CtsTrigger.service(), 1)) return "ok";
+                String repaired = ShellActions.ensureGoogleAssistant(true);
+                if (!"no-google".equals(repaired) && !"failed".equals(repaired)) {
+                    try { Thread.sleep(450); } catch (InterruptedException ignored) {}
+                    if (CtsTrigger.trigger(CtsTrigger.service(), 1)) return "ok";
+                }
+                return "failed";
+            }
+            if (cmd.equals("emerg-stealth-on")) {
+                EmergencyStealth.engage();
+                return "ok";
+            }
+            if (cmd.equals("emerg-stealth-off")) {
+                EmergencyStealth.restore();
+                return "ok";
             }
             if (cmd.equals("enable-a11y")) {
                 AppKeeper.ensureA11y();
@@ -139,6 +146,32 @@ public class UtilUserService extends ISolCubeService.Stub {
             }
             if (cmd.startsWith("run_action ")) {
                 ShellActions.runAction(new org.json.JSONObject(cmd.substring(11).trim()), true);
+                return "ok";
+            }
+            if (cmd.equals("list-shortcuts")) {
+                return ShellActions.listShortcutsJson();
+            }
+            if (cmd.equals("display-dp-info")) {
+                return displayDpInfoJson();
+            }
+            if (cmd.startsWith("set-dp ")) {
+                int dp = Integer.parseInt(cmd.substring(7).trim());
+                return applyDisplayDp(dp);
+            }
+            if (cmd.startsWith("set-dpi ")) {
+                int dpi = Integer.parseInt(cmd.substring(8).trim());
+                if (dpi <= 0) {
+                    SysSettings.exec("wm", "density", "reset");
+                } else {
+                    int clamped = Math.max(160, Math.min(800, dpi));
+                    SysSettings.exec("wm", "density", String.valueOf(clamped));
+                }
+                L.i("display dpi -> " + dpi);
+                return "ok";
+            }
+            if (cmd.equals("reset-dp")) {
+                SysSettings.exec("wm", "density", "reset");
+                L.i("display density reset");
                 return "ok";
             }
             if (cmd.startsWith("ringer ")) {   // ringer normal|vibrate|silent
@@ -192,6 +225,55 @@ public class UtilUserService extends ISolCubeService.Stub {
             return String.valueOf(t.getCause() != null ? t.getCause() : t);
         }
         return "";
+    }
+
+    private static int[] readDisplayMetrics() {
+        int minPx = 0;
+        String sz = SysSettings.exec("wm", "size");
+        java.util.regex.Matcher sm = java.util.regex.Pattern.compile("Physical size:\\s*(\\d+)x(\\d+)").matcher(sz);
+        if (sm.find()) {
+            minPx = Math.min(Integer.parseInt(sm.group(1)), Integer.parseInt(sm.group(2)));
+        }
+        int physDpi = 0, overDpi = 0;
+        String dn = SysSettings.exec("wm", "density");
+        java.util.regex.Matcher pm = java.util.regex.Pattern.compile("Physical density:\\s*(\\d+)").matcher(dn);
+        if (pm.find()) physDpi = Integer.parseInt(pm.group(1));
+        java.util.regex.Matcher om = java.util.regex.Pattern.compile("Override density:\\s*(\\d+)").matcher(dn);
+        if (om.find()) overDpi = Integer.parseInt(om.group(1));
+        return new int[] { minPx, physDpi, overDpi };
+    }
+
+    private static String displayDpInfoJson() throws Exception {
+        int[] m = readDisplayMetrics();
+        int minPx = m[0], physDpi = m[1], overDpi = m[2];
+        int curDpi = overDpi > 0 ? overDpi : physDpi;
+        int defDp = (minPx > 0 && physDpi > 0) ? Math.round(minPx * 160f / physDpi) : 0;
+        int curDp = (minPx > 0 && curDpi > 0) ? Math.round(minPx * 160f / curDpi) : 0;
+        org.json.JSONObject o = new org.json.JSONObject();
+        o.put("minPx", minPx);
+        o.put("physDpi", physDpi);
+        o.put("curDpi", curDpi);
+        o.put("defaultDp", defDp);
+        o.put("currentDp", curDp);
+        o.put("overridden", overDpi > 0);
+        return o.toString();
+    }
+
+    private static String applyDisplayDp(int reqDp) {
+        int dp = Math.max(320, Math.min(720, reqDp));
+        int[] m = readDisplayMetrics();
+        int minPx = m[0], physDpi = m[1], overDpi = m[2];
+        if (minPx <= 0 || physDpi <= 0) return "failed";
+        int curDpi = overDpi > 0 ? overDpi : physDpi;
+        int targetDpi = Math.max(160, Math.min(800, Math.round(minPx * 160f / dp)));
+        if (curDpi == targetDpi) return "same";
+        if (targetDpi == physDpi) {
+            SysSettings.exec("wm", "density", "reset");
+        } else {
+            SysSettings.exec("wm", "density", String.valueOf(targetDpi));
+        }
+        L.i("display dp=" + dp + " -> dpi=" + targetDpi + " (minPx=" + minPx + ")");
+        return "ok:" + targetDpi;
     }
 
     /**

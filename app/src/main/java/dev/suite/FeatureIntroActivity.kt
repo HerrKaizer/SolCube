@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.animation.Animator
@@ -110,9 +113,9 @@ class FeatureIntroActivity : Activity() {
         SlideSpec(
             badge = "SETTINGS & MORE",
             title1 = "Haptics, lock screen,",
-            title2 = "9 languages & SolEngine.",
+            title2 = "10 languages & SolEngine.",
             demo = TourDemo.Kind.SETTINGS,
-            chips = listOf("Custom haptics" to true, "Lock-screen bar" to false, "9 languages" to false),
+            chips = listOf("Custom haptics" to true, "Lock-screen bar" to false, "10 languages" to false),
             summary = "Tailor ***per-action vibration*** feedback, hide the lock-screen top bar, and enjoy ***LiquidGlass*** UI with hands-free reconnect.",
         ),
     )

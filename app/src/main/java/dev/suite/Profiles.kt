@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.Context
@@ -58,6 +61,7 @@ object Profiles {
             .putBoolean(KEY, any)
             .commit()
         if (!push) return
+        Components.clearOrphanedStatusBarHide(ctx)
         SolCubeService.sync(ctx)
         if (!any) {
             Shell.stop(ctx, Shell.Kind.PROFILES)

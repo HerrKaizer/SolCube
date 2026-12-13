@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite
 
 import android.content.ContentProvider
@@ -31,6 +34,13 @@ class EngineProvider : ContentProvider() {
         if (method == "reset_engine") {
             resetEngine(ctx)
             res.putBoolean("ok", true)
+            return res
+        }
+        if (method == "unlock_emerg") {
+            val on = arg == null || arg == "1" || arg.equals("true", true) || arg.equals("on", true)
+            EmergencyLock.setUnlocked(ctx, on)
+            res.putBoolean("ok", true)
+            res.putBoolean("unlocked", EmergencyLock.isUnlocked(ctx))
             return res
         }
         val secret = extras?.getString("secret") ?: ""

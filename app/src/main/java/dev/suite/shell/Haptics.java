@@ -1,3 +1,6 @@
+// Copyright (c) 2026 HerrKaizer (SolCube). All rights reserved.
+// Source-available for inspection only; copying or reuse requires written permission.
+
 package dev.suite.shell;
 
 import android.os.Binder;
@@ -30,7 +33,7 @@ final class Haptics {
     static volatile String routinePreset = "buzz";
 
     private static Object service, doneAttrs;
-    private static Object swellCombined, tickCombined, clickCombined, thudCombined, pulseCombined, buzzCombined, riseCombined;
+    private static Object swellCombined, tickCombined, clickCombined, thudCombined, pulseCombined, buzzCombined, riseCombined, bootBuzzCombined;
     private static Method vibrate;
     private static boolean broken;
 
@@ -61,6 +64,8 @@ final class Haptics {
             // 60 ms full-strength pulse: long enough that vivo plays a real Step buzz instead of
             // substituting Prebaked=CLICK, matching DoublePress.vibrateOnce
             pulseCombined = createParallel.invoke(null, ve.getMethod("createOneShot", long.class, int.class).invoke(null, 60L, 255));
+            // 250 ms full-strength raw motor buzz for realistic bootloader power-on / reboot feel
+            bootBuzzCombined = createParallel.invoke(null, ve.getMethod("createOneShot", long.class, int.class).invoke(null, 250L, 255));
             Object buzz = ve.getMethod("createWaveform", long[].class, int[].class, int.class)
                     .invoke(null, new long[]{0, 250, 150, 250}, new int[]{0, 255, 0, 255}, -1);
             buzzCombined = createParallel.invoke(null, buzz);
@@ -136,7 +141,25 @@ final class Haptics {
 
     static void powerHold() { playPreset(powerHoldPreset); }
 
+    /** Guaranteed single crisp click (used for Emergency Lock activation confirmation). */
+    static void singleClick() {
+        if (!master) return;
+        playSingle("click");
+    }
+
+    /** Heavy, thick, gravelly 250ms raw motor buzz matching a real bootloader power-on vibrate. */
+    static void bootBuzz() {
+        if (init() && bootBuzzCombined != null && play(bootBuzzCombined, doneAttrs, "SolCube boot")) return;
+        SysSettings.exec("cmd", "vibrator_manager", "synced", "-f", "oneshot", "250");
+    }
+
     static void gesture() { playPreset(gesturePreset); }
+
+    /** Subtle crisp tick when 4-finger swipe activates gesture intake mode. */
+    static void gestureArm() {
+        if (!master || gesturePreset == null || "off".equals(gesturePreset)) return;
+        playSingle("tick");
+    }
 
     static void routineDone() { playPreset(routinePreset); }
 
@@ -160,7 +183,10 @@ final class Haptics {
             Thread t = new Thread(() -> {
                 playSingle("click");
                 try { Thread.sleep(40); } catch (InterruptedException ignored) { return; }
-                if (!init() || (swellCombined != null && !play(swellCombined, doneAttrs))) {
+                // OriginOS's VxVibrationUtils rewrites PatternHe usage to USAGE_MEDIA (19) unless
+                // reason carries a TCTHEV-<id> tag; 9001 keeps USAGE_COMMUNICATION_REQUEST (65) so
+                // it isn't dropped as ignored_background when com.android.shell is cached.
+                if (!init() || (swellCombined != null && !play(swellCombined, doneAttrs, "TCTHEV-9001"))) {
                     if (riseCombined != null) play(riseCombined, doneAttrs);
                 } else if (swellCombined == null && riseCombined != null) {
                     play(riseCombined, doneAttrs);
@@ -194,13 +220,17 @@ final class Haptics {
     }
 
     private static boolean play(Object vibration, Object useAttrs) {
+        return play(vibration, useAttrs, "SolCube trigger");
+    }
+
+    private static boolean play(Object vibration, Object useAttrs, String reason) {
         try {
             Class<?>[] ps = vibrate.getParameterTypes();
             Object[] args = new Object[ps.length];
             int ints = 0, strings = 0;
             for (int i = 0; i < ps.length; i++) {
                 if (ps[i] == int.class) args[i] = ints++ == 0 ? android.os.Process.myUid() : 0;   // uid, then deviceId
-                else if (ps[i] == String.class) args[i] = strings++ == 0 ? "com.android.shell" : "SolCube trigger";
+                else if (ps[i] == String.class) args[i] = strings++ == 0 ? "com.android.shell" : reason;
                 else if (ps[i] == IBinder.class) args[i] = new Binder();
                 else if (ps[i].isInstance(vibration)) args[i] = vibration;
                 else args[i] = useAttrs;
