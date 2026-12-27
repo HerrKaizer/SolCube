@@ -72,6 +72,7 @@ final class PowerKey {
     // volume keys: currently held (0 = down, 1 = up) and when one was last pressed
     static final boolean[] volHeld = new boolean[2];
     static long volPressedAt = -1_000_000;
+    static long volDownPressedAt = -1_000_000;
     static final long COMBO_WINDOW_MS = 250;
     static long downAt, downUptime;
     static CtsListener.Capture cap;
@@ -506,6 +507,7 @@ final class PowerKey {
             if (pressed) {
                 long now = CtsListener.now();
                 volPressedAt = now;
+                if (idx == 0) volDownPressedAt = now;
                 if (emergActive) {
                     return;
                 }
@@ -568,7 +570,7 @@ final class PowerKey {
                     // enter emergPending so pressing Power+VolDown together + tapping VolDown a 2nd time
                     // triggers Emergency Lock without firing power_hold; releasing after 1 tap (or holding)
                     // triggers a native screenshot via KEYCODE_SYSRQ.
-                    boolean volDownFirst = emergEnabled && !volHeld[1] && (volHeld[0] || downAt - volPressedAt < COMBO_WINDOW_MS);
+                    boolean volDownFirst = emergEnabled && !volHeld[1] && (volHeld[0] || downAt - volDownPressedAt < COMBO_WINDOW_MS);
                     if (volDownFirst && interactive()) {
                         emergPending = true;
                         emergVolTaps = 1;
@@ -589,11 +591,12 @@ final class PowerKey {
             } else {
                 down = false;
                 if (emergActive) {
-                    if (!emergBootFired) {
+                    if (!emergBootFired && !emergFired) {
                         shortWhileLocked = true;
                         wakeFirst = !interactive();
                     }
                     emergBootFired = false;
+                    emergFired = false;
                     cap = null;
                 } else {
                     boolean wasEmerg = emergFired || emergPending;

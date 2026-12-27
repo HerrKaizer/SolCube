@@ -60,6 +60,7 @@ public final class SolCubeChild {
 
         if (!EngineBridge.attachChild(secret, suffix, service, apkVersion)) {
             L.i("attachChild failed for " + suffix);
+            try { ((dev.suite.ISolCubeService) service).destroy(); } catch (Throwable ignored) {}
             System.exit(5);
             return;
         }

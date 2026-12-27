@@ -48,6 +48,7 @@ class SolCubeA11y : AccessibilityService() {
         // Engage Emergency Lock immediately (uses Device-Protected Storage, works in Direct Boot)
         EmergencyLock.syncOverlay(this)
         if (userUnlocked()) {
+            I18n.init(this)
             SolCubeHost.onA11yConnected(this)
         }
     }

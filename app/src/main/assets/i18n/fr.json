@@ -789,5 +789,11 @@
   "4-finger intake gesture": "Geste après glissement à 4 doigts",
   "Draw gesture": "Tracez le geste",
   "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger.": "Glissez n\u0027importe où avec quatre doigts pour activer, puis tracez une forme, un glissement ou un chiffre à un doigt.",
-  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Glissez n\u0027importe où avec quatre doigts pour activer, puis tracez une forme, un glissement ou un chiffre à un doigt. Pas sur l\u0027écran de verrouillage."
+  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Glissez n\u0027importe où avec quatre doigts pour activer, puis tracez une forme, un glissement ou un chiffre à un doigt. Pas sur l\u0027écran de verrouillage.",
+  "Pick games": "Choisir des jeux",
+  "By package": "Par paquet",
+  "Game": "Jeu",
+  "No games picked yet": "Aucun jeu choisi pour l\u0027instant",
+  "No apps found": "Aucune application trouvée",
+  "Overlay off": "Superposition désactivée"
 }

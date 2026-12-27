@@ -789,5 +789,11 @@
   "4-finger intake gesture": "Gesto tras deslizar 4 dedos",
   "Draw gesture": "Dibuja el gesto",
   "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger.": "Desliza con cuatro dedos en cualquier lugar para activar y luego dibuja cualquier forma, deslizamiento o dígito con un dedo.",
-  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Desliza con cuatro dedos en cualquier lugar para activar y luego dibuja cualquier forma, deslizamiento o dígito con un dedo. No funciona en la pantalla de bloqueo."
+  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Desliza con cuatro dedos en cualquier lugar para activar y luego dibuja cualquier forma, deslizamiento o dígito con un dedo. No funciona en la pantalla de bloqueo.",
+  "Pick games": "Elegir juegos",
+  "By package": "Por paquete",
+  "Game": "Juego",
+  "No games picked yet": "Aún no hay juegos elegidos",
+  "No apps found": "No se encontraron apps",
+  "Overlay off": "Superposición desactivada"
 }

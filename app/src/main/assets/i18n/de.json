@@ -789,5 +789,11 @@
   "4-finger intake gesture": "Geste nach 4-Finger-Wisch",
   "Draw gesture": "Geste zeichnen",
   "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger.": "Überall mit vier Fingern wischen zum Aktivieren, dann mit einem Finger eine beliebige Form, Wischgeste oder Ziffer zeichnen.",
-  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Überall mit vier Fingern wischen zum Aktivieren, dann mit einem Finger eine beliebige Form, Wischgeste oder Ziffer zeichnen. Nicht auf dem Sperrbildschirm."
+  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Überall mit vier Fingern wischen zum Aktivieren, dann mit einem Finger eine beliebige Form, Wischgeste oder Ziffer zeichnen. Nicht auf dem Sperrbildschirm.",
+  "Pick games": "Spiele wählen",
+  "By package": "Per Paket",
+  "Game": "Spiel",
+  "No games picked yet": "Noch keine Spiele gewählt",
+  "No apps found": "Keine Apps gefunden",
+  "Overlay off": "Overlay aus"
 }

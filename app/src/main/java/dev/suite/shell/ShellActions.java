@@ -569,7 +569,7 @@ public final class ShellActions {
                 SysSettings.exec("cmd", "notification", "set_dnd", on ? "priority" : "off");
                 break;
             case "ringer":
-                SysSettings.exec("cmd", "audio", "set-ringer-mode", v.toUpperCase());
+                SysSettings.exec("cmd", "audio", "set-ringer-mode", v.toUpperCase(java.util.Locale.US));
                 break;
             case "ring_vol":
                 SysSettings.exec("cmd", "audio", "set-volume", "2", v);

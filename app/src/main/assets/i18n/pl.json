@@ -789,5 +789,11 @@
   "4-finger intake gesture": "Gest po przesunięciu 4 palcami",
   "Draw gesture": "Narysuj gest",
   "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger.": "Przesuń czterema palcami w dowolnym miejscu, aby aktywować, a potem narysuj dowolny kształt, przesunięcie lub cyfrę jednym palcem.",
-  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Przesuń czterema palcami w dowolnym miejscu, aby aktywować, a potem narysuj dowolny kształt, przesunięcie lub cyfrę jednym palcem. Nie działa na ekranie blokady."
+  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Przesuń czterema palcami w dowolnym miejscu, aby aktywować, a potem narysuj dowolny kształt, przesunięcie lub cyfrę jednym palcem. Nie działa na ekranie blokady.",
+  "Pick games": "Wybierz gry",
+  "By package": "Po pakiecie",
+  "Game": "Gra",
+  "No games picked yet": "Nie wybrano jeszcze gier",
+  "No apps found": "Nie znaleziono aplikacji",
+  "Overlay off": "Nakładka wyłączona"
 }

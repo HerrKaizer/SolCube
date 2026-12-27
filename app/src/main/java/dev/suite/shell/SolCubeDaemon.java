@@ -31,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class SolCubeDaemon extends ISolCubeDaemon.Stub {
     public static final int PORT = 47323;
-    private static final int DESTROY_TX = 16777114;
+    private static final int DESTROY_TX = IBinder.FIRST_CALL_TRANSACTION + 16777114;
 
     private final String secret;
     private final int apkVersion;
@@ -351,10 +351,11 @@ public final class SolCubeDaemon extends ISolCubeDaemon.Stub {
     @Override public void cacheChild(String suffix, IBinder binder) {
         if (suffix == null || binder == null || !binder.pingBinder()) return;
         children.put(suffix, binder);
+        final Process expectedProc = procs.get(suffix);
         try {
             binder.linkToDeath(() -> {
                 children.remove(suffix, binder);
-                procs.remove(suffix);
+                if (expectedProc != null) procs.remove(suffix, expectedProc);
             }, 0);
         } catch (Throwable ignored) {
             children.remove(suffix, binder);
@@ -369,33 +370,45 @@ public final class SolCubeDaemon extends ISolCubeDaemon.Stub {
         return null;
     }
 
+    private void sendDestroy(IBinder b) {
+        if (b == null || !b.pingBinder()) return;
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken("dev.suite.ISolCubeService");
+            b.transact(DESTROY_TX, data, reply, IBinder.FLAG_ONEWAY);
+        } catch (Throwable ignored) {
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
     @Override public void stopService(String suffix) {
         if (suffix == null) return;
-        IBinder b = children.remove(suffix);
-        if (b != null && b.pingBinder()) {
-            Parcel data = Parcel.obtain();
-            Parcel reply = Parcel.obtain();
-            try {
-                data.writeInterfaceToken("dev.suite.ISolCubeService");
-                b.transact(DESTROY_TX, data, reply, IBinder.FLAG_ONEWAY);
-            } catch (Throwable ignored) {
-            } finally {
-                data.recycle();
-                reply.recycle();
-            }
-        }
+        sendDestroy(children.remove(suffix));
         Process p = procs.remove(suffix);
-        if (p != null && p.isAlive()) p.destroyForcibly();
+        if (p != null && p.isAlive()) {
+            try { p.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+            if (p.isAlive()) p.destroyForcibly();
+        }
     }
 
     @Override public void shutdown() {
         if (shuttingDown) return;
         shuttingDown = true;
         List<String> keys = new ArrayList<>(children.keySet());
-        for (String k : keys) stopService(k);
+        for (String k : keys) sendDestroy(children.remove(k));
+        long deadline = System.currentTimeMillis() + 1500L;
         for (Map.Entry<String, Process> e : procs.entrySet()) {
             Process p = e.getValue();
-            if (p != null && p.isAlive()) p.destroyForcibly();
+            if (p != null && p.isAlive()) {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem > 0) {
+                    try { p.waitFor(rem, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+                }
+                if (p.isAlive()) p.destroyForcibly();
+            }
         }
         procs.clear();
         try { if (server != null) server.close(); } catch (Throwable ignored) {}

@@ -94,10 +94,12 @@ public class CtsUserService extends ISolCubeService.Stub {
             PowerKey.emergActive = emergAct;
             CtsListener.lockMaskActive = o.optBoolean("lockMask", false);
             if (!emergAct) PowerKey.setBootAwake(false);
-            if (emergAct || EmergencyStealth.hasBackup()) {
-                Thread st = new Thread(() -> EmergencyStealth.sync(emergAct), "emerg-stealth-sync");
+            if (emergAct) {
+                Thread st = new Thread(EmergencyStealth::engage, "emerg-stealth-sync");
                 st.setDaemon(true);
                 st.start();
+            } else if (EmergencyStealth.hasBackup()) {
+                EmergencyStealth.restore();
             }
             apply(touch, o.optBoolean("button", true),
                     o.optLong("touchHold", 400), o.optLong("buttonHold", 350));
@@ -329,6 +331,9 @@ public class CtsUserService extends ISolCubeService.Stub {
 
     @Override public void destroy() {
         L.i("stopping");
+        if (!PowerKey.emergActive && EmergencyStealth.hasBackup()) {
+            EmergencyStealth.restore();
+        }
         if (!AppKeeper.isAppInstalled()) AppKeeper.disableA11y();
         System.exit(0);   // closing the input fds releases the power-key grab
     }
@@ -390,9 +395,7 @@ public class CtsUserService extends ISolCubeService.Stub {
             return "ok";
         }
         if ("emerg_stealth off".equals(cmd)) {
-            Thread t = new Thread(EmergencyStealth::restore, "emerg-stealth-off");
-            t.setDaemon(true);
-            t.start();
+            EmergencyStealth.restore();
             return "ok";
         }
         if ("power-cts".equals(cmd)) {   // double power press set to Circle to Search: ripple from the button

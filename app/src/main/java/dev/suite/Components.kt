@@ -200,7 +200,8 @@ object Components {
 
     fun ctsServiceWanted(ctx: Context): Boolean =
         ctsTouch(ctx) || ctsButton(ctx) || ctsNav(ctx) || holdAction(ctx) ||
-            Routines.needsCtsListener(ctx) || EmergencyLock.isEnabled(ctx) || EmergencyLock.isActive(ctx)
+            Routines.needsCtsListener(ctx) || EmergencyLock.isEnabled(ctx) || EmergencyLock.isActive(ctx) ||
+            enabled(ctx, KEY_HIDE_FACE_TIPS) || enabled(ctx, KEY_SB_LOCK)
 
     const val KEY_FREEZE = "cts_freeze"
     // Tested 2026-11-15: with the ripple in the accessibility overlay, Circle to Search's screenshot
@@ -510,6 +511,9 @@ object Components {
         pendingDpConfirm = null
         dpHandler.post { dpRevertRunnable?.let { dpHandler.removeCallbacks(it) }; dpRevertRunnable = null }
         val app = ctx.applicationContext
+        if (enabled(app, KEY_CUSTOM_DP_ON) && customDp(app) == cur.targetDp) {
+            prefs(app).edit().putBoolean(KEY_CUSTOM_DP_ON, false).commit()
+        }
         Thread {
             val cmd = if (cur.prevOverridden && cur.prevDpi > 0) "set-dpi ${cur.prevDpi}" else "reset-dp"
             runCatching { Shell.oneShot(app, cmd) }

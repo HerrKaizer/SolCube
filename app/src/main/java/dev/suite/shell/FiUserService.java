@@ -141,14 +141,20 @@ public class FiUserService extends ISolCubeService.Stub {
             while (!stop) {
                 if (now() - beat >= 300_000) { temp = readTemp(); L.i("alive, battery " + temp); beat = now(); }
 
-                if (reselect && pid != 0) pid = 0;   // games/thresholds edited in the app
+                boolean hadActive = false;
+                if (reselect && pid != 0) { pid = 0; hadActive = true; }   // games/thresholds edited in the app
                 reselect = false;
 
                 if (pid == 0 || !alive(pid)) {
                     if (pid != 0) L.i("game closed");
                     pid = 0;
                     Game g = pickGame();
-                    if (g == null) { pkg = ""; Thread.sleep(IDLE); continue; }
+                    if (g == null) {
+                        if (hadActive) { fiOff(); paused = false; }
+                        pkg = "";
+                        Thread.sleep(IDLE);
+                        continue;
+                    }
                     pkg = g.pkg; src = g.src; dst = g.dst;
                     pid = pidof(pkg); n = 0;
                     if (pid == 0 || !alive(pid)) { pid = 0; Thread.sleep(IDLE); continue; }

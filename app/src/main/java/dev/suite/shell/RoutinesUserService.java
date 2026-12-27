@@ -330,14 +330,14 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                     }
                     locked = (boolean) isLocked.invoke(wm);
                     interactive = (boolean) isInteractive.invoke(pm);
+                    if (!interactive && screenOffSince == 0) screenOffSince = System.currentTimeMillis();
+                    if (interactive) screenOffSince = 0;
                     if (needLock) {
                         if (wasInteractive != null && !wasInteractive && interactive) evaluate("screen_on");
                         if (wasInteractive != null && wasInteractive && !interactive) evaluate("screen_off");
                         if (wasLocked != null && wasLocked && !locked) { unlockEvents = true; evaluate("unlock"); }
                         if (wasLocked != null && !wasLocked && locked) evaluate("lock");
                     }
-                    if (!interactive && screenOffSince == 0) screenOffSince = System.currentTimeMillis();
-                    if (interactive) screenOffSince = 0;
                     wasLocked = locked;
                     wasInteractive = interactive;
                 }
@@ -700,7 +700,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                         if (type.startsWith("airplane_")) nAir = true;
                         if (type.startsWith("saver_") || type.startsWith("boost_")) nPwr = true;
                     }
-                } else if (!"time".equals(type) && scheduleGateNonTimeOk(r, now)) {
+                } else if (!"time".equals(type) && scheduleGateFutureOk(r, now)) {
                     int from = minutes(r.optString("from")), to = minutes(r.optString("to"));
                     if (from >= 0 && to >= 0 && from != to) {
                         long nextFrom = nextTimeTriggerMs(r, from, now);
@@ -731,7 +731,7 @@ public class RoutinesUserService extends ISolCubeService.Stub {
                         if (at < 0) break;
                         long todayAt = LocalDate.now().atTime(at / 60, at % 60).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
                         if (gate && now >= todayAt && now - todayAt < 15 * 60_000L && lastRun(id) < todayAt) run(r, "time", 0);
-                        if (scheduleGateNonTimeOk(r, now)) {
+                        if (scheduleGateFutureOk(r, now)) {
                             long nextAt = nextTimeTriggerMs(r, at, now);
                             if (nextAt < Long.MAX_VALUE) nextWake[0] = Math.min(nextWake[0], nextAt + 500L);
                         }
@@ -1163,6 +1163,15 @@ public class RoutinesUserService extends ISolCubeService.Stub {
 
     /** Schedule checks other than day-of-week and from/to time window. */
     private boolean scheduleGateNonTimeOk(JSONObject r, long now) {
+        return scheduleGateNonTimeOk(r, now, false);
+    }
+
+    /** Same as [scheduleGateNonTimeOk], but ignores daily once/unless completion so next-day alarms still schedule. */
+    private boolean scheduleGateFutureOk(JSONObject r, long now) {
+        return scheduleGateNonTimeOk(r, now, true);
+    }
+
+    private boolean scheduleGateNonTimeOk(JSONObject r, long now, boolean ignoreDoneToday) {
         String after = r.optString("after");
         String id = r.optString("id");
         if (!after.isEmpty()) {
@@ -1170,9 +1179,11 @@ public class RoutinesUserService extends ISolCubeService.Stub {
             if (a <= lastRun(id) || now - a > DAY) return false;
         }
         long today = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
-        if (r.optBoolean("once") && lastRun(id) >= today) return false;
-        String unless = r.optString("unless");   // stop for the day once that routine has run today
-        if (!unless.isEmpty() && lastRun(unless) >= today) return false;
+        if (!ignoreDoneToday) {
+            if (r.optBoolean("once") && lastRun(id) >= today) return false;
+            String unless = r.optString("unless");   // stop for the day once that routine has run today
+            if (!unless.isEmpty() && lastRun(unless) >= today) return false;
+        }
         // {start, end}: only while start has run more recently than end (e.g. after Morning,
         // until Sleep). Can run any number of times inside that stretch.
         JSONObject span = r.optJSONObject("between");
@@ -1512,8 +1523,13 @@ public class RoutinesUserService extends ISolCubeService.Stub {
     private boolean triggerShortcut(String trigType) {
         if (trigType == null || trigType.isEmpty()) return false;
         java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean claimed = new java.util.concurrent.atomic.AtomicBoolean(false);
         boolean[] matched = new boolean[1];
         h.post(() -> {
+            if (!claimed.compareAndSet(false, true)) {
+                latch.countDown();
+                return;
+            }
             List<JSONObject> toRun = new ArrayList<>();
             try {
                 long now = System.currentTimeMillis();
@@ -1538,9 +1554,15 @@ public class RoutinesUserService extends ISolCubeService.Stub {
             }
         });
         try {
-            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (!latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (claimed.compareAndSet(false, true)) {
+                    return false;
+                }
+                latch.await(300, java.util.concurrent.TimeUnit.MILLISECONDS);
+            }
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
+            if (claimed.compareAndSet(false, true)) return false;
         }
         return matched[0];
     }

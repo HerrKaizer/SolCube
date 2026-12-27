@@ -2,6 +2,20 @@
 
 Newest first. Every build bumps `versionCode`/`versionName` in `app/build.gradle.kts`; release tags are `v<versionName>`.
 
+## 6.2.6
+- Fixed clean daemon shutdown (`SolCubeDaemon` now uses the correct AIDL `destroy()` transaction code and waits briefly before force-killing children, and `SolCubeChild` calls `destroy()` if initial attach fails).
+- Fixed accessibility service churn every 3 s when `CtsUserService` runs without a ripple trigger (Power Hold, hold routines, or lock-screen pre-hide).
+- Fixed **Display scaling** safety confirmation: reverting or timing out now clears a matching saved override so it won't re-apply itself, toggling **Keep across reboots** on applies live changes through the 10 s confirmation, and confirming **Keep** no longer overwrites the new DP with a stale saved value.
+- Fixed lock-screen fingerprint-touch pre-hide not starting unless another CTS/Power Hold feature was enabled.
+- Fixed thread-safety crashes in the multi-app picker (**Clear all** while loading) and `PairingService` mDNS discovery.
+- Fixed next-day Doze alarms for `once` / `unless` routines, `screen_off_for` alarm scheduling order, shortcut routines running late after timing out, and `FiUserService` leaving FI enabled when an active game is removed.
+- Fixed cold-start token race in **Stream to laptop**, locale-safe ringer mode casing (Turkish/Azeri), `FlowRow` chip height/centering, tappable Island pill queuing (preserving `onTap`), background `I18n.init()` and translated pill/weekday labels, long title badge clipping, async dialog lifecycle safety, and `RenderTest.rebuild` Activity leak.
+
+## 6.2.5
+- Added a searchable **Pick games** multi-select app/game picker for **Frame interpolation**: browse installed games and apps by name (with games sorted first and tagged), automatically fetch package names, preserve existing per-game ratios (`45→90` / `60→120`), and keep manual **By package** entry available as an optional toggle.
+- Fixed scrolled rows escaping the rounded glass bounds of the app/game picker list (`Glow.unclip` now stops at `AbsListView`, and the picker `ListView` clips to its rounded outline).
+- 6.2.4 was a test build of the above.
+
 ## 6.2.3
 - Added **4-finger swipe** gesture intake mode: swipe anywhere with four fingers (subtle tick + "Draw gesture" pill) to arm a 4-second window, then draw any open or closed shape, swipe, digit, or multi-stroke custom gesture with one finger — never conflicts with scrolling, double-tapping, or 3-finger screenshots.
 - Added an orphan safeguard for **Hide status bar** so saving routines/profiles or reconnecting SolEngine automatically clears a stale hidden state if no enabled routine, profile, or button shortcut uses it.

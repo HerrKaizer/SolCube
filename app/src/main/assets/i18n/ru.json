@@ -789,5 +789,11 @@
   "4-finger intake gesture": "Жест после свайпа 4 пальцами",
   "Draw gesture": "Нарисуйте жест",
   "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger.": "Свайпните четырьмя пальцами в любом месте для активации, затем нарисуйте любую фигуру, свайп или цифру одним пальцем.",
-  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Свайпните четырьмя пальцами в любом месте для активации, затем нарисуйте любую фигуру, свайп или цифру одним пальцем. Не работает на экране блокировки."
+  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "Свайпните четырьмя пальцами в любом месте для активации, затем нарисуйте любую фигуру, свайп или цифру одним пальцем. Не работает на экране блокировки.",
+  "Pick games": "Выбрать игры",
+  "By package": "По пакету",
+  "Game": "Игра",
+  "No games picked yet": "Игры пока не выбраны",
+  "No apps found": "Приложения не найдены",
+  "Overlay off": "Оверлей выключен"
 }

@@ -789,5 +789,11 @@
   "4-finger intake gesture": "4本指スワイプ起動ジェスチャー",
   "Draw gesture": "ジェスチャーを描画",
   "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger.": "画面のどこでも4本指でスワイプして起動し、1本指で好きな形・スワイプ・数字を描きます。",
-  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "画面のどこでも4本指でスワイプして起動し、1本指で好きな形・スワイプ・数字を描きます。ロック画面では動作しません。"
+  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "画面のどこでも4本指でスワイプして起動し、1本指で好きな形・スワイプ・数字を描きます。ロック画面では動作しません。",
+  "Pick games": "ゲームを選択",
+  "By package": "パッケージ名",
+  "Game": "ゲーム",
+  "No games picked yet": "ゲームがまだ選択されていません",
+  "No apps found": "アプリが見つかりません",
+  "Overlay off": "オーバーレイ オフ"
 }

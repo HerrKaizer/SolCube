@@ -538,7 +538,7 @@ class TempOverlay(private val ctx: Context) {
         val longPress = Runnable {
             held = true
             HapticPrefs.uiLongPress(ctx)
-            Island.show(ctx, "Overlay off")
+            Island.show(ctx, I18n.t("Overlay off"))
             Thread { Components.setTemp(ctx, false); Components.setFps(ctx, false) }.start()
         }
         box.setOnTouchListener { _, e ->

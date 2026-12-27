@@ -789,5 +789,11 @@
   "4-finger intake gesture": "四指滑动唤醒手势",
   "Draw gesture": "请绘制手势",
   "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger.": "在屏幕任意位置四指滑动唤醒，然后用单指绘制任意形状、滑动或数字。",
-  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "在屏幕任意位置四指滑动唤醒，然后用单指绘制任意形状、滑动或数字。锁屏界面不生效。"
+  "Swipe anywhere with four fingers to activate, then draw any shape, swipe, or digit with one finger. Not on the lock screen.": "在屏幕任意位置四指滑动唤醒，然后用单指绘制任意形状、滑动或数字。锁屏界面不生效。",
+  "Pick games": "选择游戏",
+  "By package": "按包名",
+  "Game": "游戏",
+  "No games picked yet": "尚未选择游戏",
+  "No apps found": "未找到应用",
+  "Overlay off": "悬浮窗已关闭"
 }

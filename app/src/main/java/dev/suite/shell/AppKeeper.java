@@ -215,7 +215,8 @@ final class AppKeeper {
             }
             missingStreak = 0;
             boolean reenabled = ensureA11y();
-            if (!CtsListener.animate && !CtsListener.navEnabled) return;   // instant mode without nav hold needs no ripple server/overlay
+            boolean rippleWanted = CtsListener.navEnabled || (CtsListener.animate && (CtsListener.touchCts || PowerKey.cts));
+            if (!rippleWanted) return;   // no CTS ripple trigger active (e.g. power hold / lock mask / routines only)
             if (rippleAlive()) return;
             if (reenabled) {
                 try { Thread.sleep(600); } catch (InterruptedException ignored) {}

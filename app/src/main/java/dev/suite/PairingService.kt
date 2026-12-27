@@ -133,6 +133,7 @@ class PairingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        I18n.init(this)
         isRunning = true
         Island.hide()
         ensureChannels()
@@ -298,12 +299,16 @@ class PairingService : Service() {
 
     private fun stopDiscovery() {
         val mgr = nsd ?: return
+        val callbacks = synchronized(infoCallbacks) {
+            val snap = infoCallbacks.toList()
+            infoCallbacks.clear()
+            snap
+        }
         if (Build.VERSION.SDK_INT >= 34) {
-            for (cb in infoCallbacks) {
+            for (cb in callbacks) {
                 runCatching { mgr.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback) }
             }
         }
-        infoCallbacks.clear()
         pairDisc?.let { runCatching { mgr.stopServiceDiscovery(it) } }
         connDisc?.let { runCatching { mgr.stopServiceDiscovery(it) } }
         pairDisc = null
@@ -341,7 +346,7 @@ class PairingService : Service() {
                 override fun onServiceLost() {}
                 override fun onServiceInfoCallbackUnregistered() {}
             }
-            infoCallbacks.add(cb)
+            synchronized(infoCallbacks) { infoCallbacks.add(cb) }
             runCatching { mgr.registerServiceInfoCallback(info, worker, cb) }
         } else {
             @Suppress("DEPRECATION")

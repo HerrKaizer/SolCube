@@ -26,6 +26,7 @@ import org.json.JSONObject
 class DoublePressActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        I18n.init(this)
         overridePendingTransition(0, 0)
         val app = applicationContext
         if (Routines.hasEnabledTrigger(app, "double_press")) {
@@ -54,6 +55,7 @@ class DoublePressActivity : Activity() {
 class HoldActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        I18n.init(this)
         overridePendingTransition(0, 0)
         PowerHold.action.perform(this, vibrate = false, nfc = false)
         finish()
@@ -271,11 +273,11 @@ object Ringer {
                 if (cur == AudioManager.RINGER_MODE_VIBRATE) AudioManager.RINGER_MODE_NORMAL
                 else AudioManager.RINGER_MODE_VIBRATE
         }
-        Island.show(ctx, when (next) {
+        Island.show(ctx, I18n.t(when (next) {
             AudioManager.RINGER_MODE_SILENT -> "Silent"
             AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
             else -> "Ring"
-        })
+        }))
         // directly when SolCube has Do Not Disturb access (silent needs it), otherwise as the shell user
         val direct = ctx.getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted &&
             runCatching { am.ringerMode = next; true }.getOrDefault(false)

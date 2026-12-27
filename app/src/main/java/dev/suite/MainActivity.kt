@@ -204,7 +204,12 @@ class MainActivity : Activity() {
             Thread { GestureStore.pushPaused(appCtx, false) }.apply { isDaemon = true }.start()
         }
 
+        RenderTest.rebuild = null
         Shell.removeStateListener(shellListener)
+        dpDialogDestroying = true
+        dpTickHandler.removeCallbacksAndMessages(null)
+        runCatching { dpConfirmDialog?.dismiss() }
+        dpConfirmDialog = null
         io.shutdown()
         super.onDestroy()
     }
@@ -1401,8 +1406,11 @@ class MainActivity : Activity() {
 
     private var dpConfirmDialog: android.app.Dialog? = null
     private var dpRefreshUi: (() -> Unit)? = null
+    private var dpDialogDestroying = false
+    private val dpTickHandler = Handler(Looper.getMainLooper())
 
     private fun showPendingDpDialogIfNeeded() {
+        if (isFinishing || isDestroyed) return
         val pending = Components.pendingDpConfirm ?: return
         if (dpConfirmDialog?.isShowing == true) return
         val remInit = ((pending.expiresAt - System.currentTimeMillis() + 999L) / 1000L).coerceAtLeast(1L)
@@ -1414,7 +1422,7 @@ class MainActivity : Activity() {
             .setView(msg)
             .setPositiveButton("Keep") { _, _ ->
                 resolved = true
-                tick?.let { main.removeCallbacks(it) }
+                tick?.let { dpTickHandler.removeCallbacks(it) }
                 val saved = Components.confirmPendingDp(this)
                 if (saved != null) {
                     toast(I18n.t("Saved %d dp").format(saved))
@@ -1423,13 +1431,13 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Revert") { _, _ ->
                 resolved = true
-                tick?.let { main.removeCallbacks(it) }
+                tick?.let { dpTickHandler.removeCallbacks(it) }
                 Components.revertPendingDp(this)
             }
             .setOnDismissListener {
-                tick?.let { main.removeCallbacks(it) }
+                tick?.let { dpTickHandler.removeCallbacks(it) }
                 dpConfirmDialog = null
-                if (!resolved && Components.pendingDpConfirm != null) {
+                if (!resolved && !dpDialogDestroying && Components.pendingDpConfirm != null) {
                     // Dismissed via back press: revert safely instead of leaving unconfirmed scaling
                     Components.revertPendingDp(this)
                 }
@@ -1439,7 +1447,7 @@ class MainActivity : Activity() {
         tick = object : Runnable {
             override fun run() {
                 val cur = Components.pendingDpConfirm
-                if (cur == null || !d.isShowing || isFinishing) {
+                if (cur == null || !d.isShowing || isFinishing || isDestroyed) {
                     if (d.isShowing) runCatching { d.dismiss() }
                     return
                 }
@@ -1450,10 +1458,10 @@ class MainActivity : Activity() {
                     return
                 }
                 msg.text = I18n.t("Keep %d dp? Reverting in %d s…").format(cur.targetDp, left)
-                main.postDelayed(this, 500L)
+                dpTickHandler.postDelayed(this, 500L)
             }
         }
-        main.postDelayed(tick!!, 500L)
+        dpTickHandler.postDelayed(tick!!, 500L)
     }
 
     private fun buildDisplayScaleCard(inner: Boolean): LinearLayout {
@@ -1499,9 +1507,16 @@ class MainActivity : Activity() {
         }
         keepHeader.addView(label("Keep across reboots", 15f, p.fg, bold = true),
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = 12.dp })
+        var syncingKeepSw = false
         lateinit var keepSw: Switch
         lateinit var valChip: TextView
         lateinit var infoLbl: TextView
+        var applySelectedDp: () -> Unit = {}
+
+        fun setKeepSwChecked(on: Boolean) {
+            syncingKeepSw = true
+            try { keepSw.isChecked = on } finally { syncingKeepSw = false }
+        }
 
         fun updateLabels() {
             val keepOn = Components.enabled(this@MainActivity, Components.KEY_CUSTOM_DP_ON)
@@ -1524,11 +1539,17 @@ class MainActivity : Activity() {
             isChecked = Components.enabled(this@MainActivity, Components.KEY_CUSTOM_DP_ON)
             styleSwitch(this)
             setOnCheckedChangeListener { _, checked ->
+                if (syncingKeepSw) return@setOnCheckedChangeListener
                 HapticPrefs.uiTick(this@MainActivity)
-                Components.setCustomDp(this@MainActivity, checked, selectedDp)
-                updateLabels()
-                if (checked && Shell.state() == Shell.State.READY) {
-                    Components.applyCustomDpIfWanted(this@MainActivity, "switch")
+                if (!checked) {
+                    Components.setCustomDp(this@MainActivity, false, 0)
+                    updateLabels()
+                } else if (selectedDp == liveCurrentDp || Shell.state() != Shell.State.READY) {
+                    Components.setCustomDp(this@MainActivity, true, selectedDp)
+                    updateLabels()
+                } else {
+                    setKeepSwChecked(false)
+                    applySelectedDp()
                 }
             }
         }
@@ -1548,7 +1569,6 @@ class MainActivity : Activity() {
         stepRow.addView(chip("−", false) {
             HapticPrefs.uiTick(this@MainActivity)
             selectedDp = (selectedDp - 10).coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
-            if (keepSw.isChecked) Components.setCustomDp(this@MainActivity, true, selectedDp)
             updateLabels()
         }, LinearLayout.LayoutParams(42.dp, 32.dp))
         valChip = chip("$selectedDp dp", true, localize = false) {
@@ -1558,7 +1578,6 @@ class MainActivity : Activity() {
                     toast(I18n.t("Enter a value between %d and %d dp").format(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX))
                 } else {
                     selectedDp = v
-                    if (keepSw.isChecked) Components.setCustomDp(this@MainActivity, true, selectedDp)
                     updateLabels()
                 }
             }
@@ -1567,7 +1586,6 @@ class MainActivity : Activity() {
         stepRow.addView(chip("+", false) {
             HapticPrefs.uiTick(this@MainActivity)
             selectedDp = (selectedDp + 10).coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
-            if (keepSw.isChecked) Components.setCustomDp(this@MainActivity, true, selectedDp)
             updateLabels()
         }, LinearLayout.LayoutParams(42.dp, 32.dp).apply { leftMargin = 6.dp })
         body.addView(stepRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 12.dp })
@@ -1594,38 +1612,44 @@ class MainActivity : Activity() {
             }
         }
 
-        val actionsRow = FlowRow(this, 8.dp, 8.dp)
-        actionsRow.addView(chip("Apply", true) {
-            if (Shell.state() != Shell.State.READY) { toast("SolEngine isn't connected"); return@chip }
-            val target = selectedDp.coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
-            io.execute {
-                // Read exact pre-change density first so Revert restores cleanly
-                var prevOvr = liveOverridden
-                var prevDpi = liveCurDpi
-                runCatching {
-                    val o = org.json.JSONObject(Shell.oneShot(this@MainActivity, "display-dp-info").orEmpty())
-                    prevOvr = o.optBoolean("overridden", false)
-                    prevDpi = o.optInt("curDpi", 0)
-                }
-                val ok = Components.beginDpChange(this@MainActivity, target, prevOvr, prevDpi)
-                main.post {
-                    if (!ok) {
-                        toast("Couldn't change display scaling")
-                    } else if (Components.pendingDpConfirm != null) {
-                        showPendingDpDialogIfNeeded()
-                    } else {
-                        keepSw.isChecked = true
-                        toast(I18n.t("Saved %d dp").format(target))
-                        updateLabels()
+        applySelectedDp = {
+            if (Shell.state() != Shell.State.READY) {
+                toast("SolEngine isn't connected")
+            } else {
+                val target = selectedDp.coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
+                io.execute {
+                    // Read exact pre-change density first so Revert restores cleanly
+                    var prevOvr = liveOverridden
+                    var prevDpi = liveCurDpi
+                    runCatching {
+                        val o = org.json.JSONObject(Shell.oneShot(this@MainActivity, "display-dp-info").orEmpty())
+                        prevOvr = o.optBoolean("overridden", false)
+                        prevDpi = o.optInt("curDpi", 0)
+                    }
+                    val ok = Components.beginDpChange(this@MainActivity, target, prevOvr, prevDpi)
+                    main.post {
+                        if (isFinishing || isDestroyed) return@post
+                        if (!ok) {
+                            toast("Couldn't change display scaling")
+                        } else if (Components.pendingDpConfirm != null) {
+                            showPendingDpDialogIfNeeded()
+                        } else {
+                            setKeepSwChecked(true)
+                            toast(I18n.t("Saved %d dp").format(target))
+                            updateLabels()
+                        }
                     }
                 }
             }
-        })
+        }
+
+        val actionsRow = FlowRow(this, 8.dp, 8.dp)
+        actionsRow.addView(chip("Apply", true) { applySelectedDp() })
         actionsRow.addView(chip("Use current", false) {
             fetchInfo {
                 selectedDp = liveCurrentDp.coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
                 Components.setCustomDp(this@MainActivity, true, selectedDp)
-                keepSw.isChecked = true
+                setKeepSwChecked(true)
                 updateLabels()
                 toast(I18n.t("Saved %d dp").format(selectedDp))
             }
@@ -1633,10 +1657,11 @@ class MainActivity : Activity() {
         actionsRow.addView(chip("Reset to default", false) {
             if (Shell.state() != Shell.State.READY) { toast("SolEngine isn't connected"); return@chip }
             Components.setCustomDp(this@MainActivity, false, 0)
-            keepSw.isChecked = false
+            setKeepSwChecked(false)
             io.execute {
                 val r = runCatching { Shell.oneShot(this@MainActivity, "reset-dp") }.getOrNull()
                 main.post {
+                    if (isFinishing || isDestroyed) return@post
                     if (r == "ok") {
                         selectedDp = liveDefaultDp.coerceIn(Components.CUSTOM_DP_MIN, Components.CUSTOM_DP_MAX)
                         fetchInfo()
@@ -1654,9 +1679,10 @@ class MainActivity : Activity() {
         updateLabels()
         fetchInfo()
         dpRefreshUi = {
-            keepSw.isChecked = Components.enabled(this@MainActivity, Components.KEY_CUSTOM_DP_ON)
             val saved = Components.customDp(this@MainActivity)
             if (saved in Components.CUSTOM_DP_MIN..Components.CUSTOM_DP_MAX) selectedDp = saved
+            setKeepSwChecked(Components.enabled(this@MainActivity, Components.KEY_CUSTOM_DP_ON))
+            updateLabels()
             fetchInfo()
         }
         return c
@@ -2653,8 +2679,14 @@ class MainActivity : Activity() {
         gameList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         card.addView(gameList)
 
-        // add a game by package name
-        val addRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        // pick games by name (with optional manual package-name fallback)
+        val manualRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            clipChildren = false
+            clipToPadding = false
+        }
         val field = android.widget.EditText(this).apply {
             hint = I18n.t("package name, e.g. com.game.app")
             setSingleLine()
@@ -2666,8 +2698,8 @@ class MainActivity : Activity() {
             setPadding(14.dp, 0, 14.dp, 0)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
-        addRow.addView(field, LinearLayout.LayoutParams(0, 44.dp, 1f))
-        addRow.addView(pillButton("Add", filled = true) {
+        manualRow.addView(field, LinearLayout.LayoutParams(0, 44.dp, 1f))
+        manualRow.addView(pillButton("Add", filled = true) {
             val pkg = field.text.toString().trim()
             if (!pkg.matches(Regex("[A-Za-z][\\w]*(\\.[A-Za-z_][\\w]*)+"))) { toast("Enter a package name"); return@pillButton }
             val list = Components.games(this)
@@ -2677,7 +2709,23 @@ class MainActivity : Activity() {
             renderGames()
         }.apply { minWidth = 80.dp; minimumWidth = 80.dp; setPadding(16.dp, 0, 16.dp, 0) },
             LinearLayout.LayoutParams(WRAP_CONTENT, 44.dp).apply { leftMargin = 8.dp })
-        card.addView(addRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8.dp })
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        btnRow.addView(pillButton("Pick games", filled = true) { pickFiGames() }
+            .apply { setPadding(18.dp, 0, 18.dp, 0) },
+            LinearLayout.LayoutParams(WRAP_CONTENT, 40.dp))
+        btnRow.addView(textButton("By package") {
+            val show = manualRow.visibility != View.VISIBLE
+            manualRow.visibility = if (show) View.VISIBLE else View.GONE
+            if (show) field.requestFocus()
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = 8.dp })
+        card.addView(btnRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 10.dp })
+        card.addView(manualRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8.dp })
 
         card.addView(label("Heat pause (battery)", 14.5f, p.fg, bold = true).apply { setPadding(0, 16.dp, 0, 2.dp) })
         thresholds = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -2689,6 +2737,8 @@ class MainActivity : Activity() {
     private fun chip(t: String, selected: Boolean, localize: Boolean = true, onClick: () -> Unit) =
         label(t, 13f, if (selected) p.onAccent else p.fg, bold = true, localize = localize).apply {
             gravity = Gravity.CENTER
+            minHeight = 32.dp
+            minimumHeight = 32.dp
             setPadding(12.dp, 0, 12.dp, 0)
             background = ripple(if (selected) accentGradient(16.dp) else glass(16.dp), 16.dp)
             setOnClickListener { onClick() }
@@ -2722,6 +2772,9 @@ class MainActivity : Activity() {
     private fun renderGames() {
         gameList.removeAllViews()
         val list = Components.games(this)
+        if (list.isEmpty()) {
+            gameList.addView(label("No games picked yet", 13f, p.sub).apply { setPadding(0, 8.dp, 0, 0) })
+        }
         list.forEachIndexed { i, g ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -2757,6 +2810,244 @@ class MainActivity : Activity() {
         val hot = Components.hot(this); val cool = Components.cool(this)
         stepper("Pause at", hot) { v -> if (v in (cool + 5)..550) { Components.saveGames(this, list, hot = v); renderGames() } }
         stepper("Resume at", cool) { v -> if (v in 300..(hot - 5)) { Components.saveGames(this, list, cool = v); renderGames() } }
+    }
+
+    /** Multi-select picker of installed games and apps for Frame interpolation, sorted with games first. */
+    private fun pickFiGames() {
+        val existing = Components.games(this)
+        val selected = existing.map { it.pkg }.toMutableSet()
+        val initialSelected = selected.toSet()
+        val d = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        val searchField = android.widget.EditText(this).apply {
+            hint = I18n.t("Search apps")
+            setSingleLine()
+            textSize = 14.5f
+            setTextColor(p.fg)
+            setHintTextColor(p.sub)
+            typeface = fontRegular
+            background = glass(14.dp, level = 1)
+            setPadding(12.dp, 10.dp, 12.dp, 10.dp)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        box.addView(searchField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val countLabel = label("", 12.5f, p.sub)
+        lateinit var refreshStatusAndList: () -> Unit
+        val clearBtn = label("Clear all", 12f, p.fg, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(10.dp, 0, 10.dp, 0)
+            background = ripple(glass(14.dp, level = 1), 14.dp)
+            setOnClickListener {
+                selected.clear()
+                refreshStatusAndList()
+            }
+        }
+        statusRow.addView(countLabel, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        statusRow.addView(clearBtn, LinearLayout.LayoutParams(WRAP_CONTENT, 28.dp))
+        box.addView(statusRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 8.dp; bottomMargin = 6.dp })
+
+        val loadingLabel = label("Loading apps…", 13f, p.sub).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 28.dp, 0, 28.dp)
+        }
+        box.addView(loadingLabel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val emptyLabel = label("No apps found", 13f, p.sub).apply {
+            visibility = View.GONE
+            gravity = Gravity.CENTER
+            setPadding(0, 28.dp, 0, 28.dp)
+        }
+        box.addView(emptyLabel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        data class GamePickItem(val pkg: String, val label: String, val isGame: Boolean, val isUserApp: Boolean)
+        class GameRowHolder(val name: TextView, val pkg: TextView, val badge: TextView, val check: TextView)
+
+        var loaded = false
+        var allApps: List<GamePickItem> = emptyList()
+        var filteredApps: List<GamePickItem> = emptyList()
+        val fillAccent = Color.rgb(
+            (Color.red(p.accent) + Color.red(p.accent2)) / 2,
+            (Color.green(p.accent) + Color.green(p.accent2)) / 2,
+            (Color.blue(p.accent) + Color.blue(p.accent2)) / 2,
+        )
+
+        val listView = android.widget.ListView(this).apply {
+            visibility = View.GONE
+            divider = null
+            dividerHeight = 0
+            isVerticalScrollBarEnabled = false
+            background = glass(16.dp, level = 1)
+            setPadding(4.dp, 6.dp, 4.dp, 6.dp)
+            clipChildren = true
+            clipToPadding = false
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, out: android.graphics.Outline) {
+                    out.setRoundRect(0, 0, v.width, v.height, 16.dp.toFloat())
+                }
+            }
+            clipToOutline = true
+            setOnTouchListener { v, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                false
+            }
+        }
+
+        val adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = filteredApps.size
+            override fun getItem(position: Int) = filteredApps[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val row: LinearLayout
+                val holder: GameRowHolder
+                if (convertView is LinearLayout && convertView.tag is GameRowHolder) {
+                    row = convertView
+                    holder = convertView.tag as GameRowHolder
+                } else {
+                    row = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(12.dp, 10.dp, 12.dp, 10.dp)
+                        background = ripple(null, 12.dp)
+                    }
+                    val names = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                    val nameTv = label("", 14.5f, p.fg, localize = false).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }
+                    val pkgTv = label("", 10.5f, p.sub, localize = false).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                    }
+                    names.addView(nameTv)
+                    names.addView(pkgTv)
+                    val badgeTv = label("Game", 10.5f, p.link, bold = true).apply {
+                        visibility = View.GONE
+                    }
+                    val checkTv = label("", 12.5f, p.onAccent, bold = true).apply {
+                        gravity = Gravity.CENTER
+                    }
+                    row.addView(names, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = 10.dp })
+                    row.addView(badgeTv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = 8.dp })
+                    row.addView(checkTv, LinearLayout.LayoutParams(22.dp, 22.dp))
+                    holder = GameRowHolder(nameTv, pkgTv, badgeTv, checkTv)
+                    row.tag = holder
+                }
+                val item = filteredApps[position]
+                val checked = item.pkg in selected
+                holder.name.text = item.label
+                holder.pkg.text = item.pkg
+                holder.badge.visibility = if (item.isGame) View.VISIBLE else View.GONE
+                holder.check.text = if (checked) "✓" else ""
+                holder.check.background = if (checked && p.halo != 0) {
+                    GlowPill(p.fill or 0xFF000000.toInt(), p.fill or 0xFF000000.toInt(), p.fillStroke, p.halo, d)
+                } else {
+                    GradientDrawable().apply {
+                        cornerRadius = 8.dp.toFloat()
+                        if (checked) setColor(fillAccent)
+                        else {
+                            setColor(Color.TRANSPARENT)
+                            setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.argb(120, Color.red(p.sub), Color.green(p.sub), Color.blue(p.sub)))
+                        }
+                    }
+                }
+                return row
+            }
+        }
+        listView.adapter = adapter
+        box.addView(listView, LinearLayout.LayoutParams(MATCH_PARENT, 340.dp))
+
+        fun applyFilter() {
+            val q = searchField.text?.toString()?.trim()?.lowercase().orEmpty()
+            filteredApps = if (q.isEmpty()) allApps
+            else allApps.filter { item -> item.label.lowercase().contains(q) || item.pkg.lowercase().contains(q) }
+            countLabel.text = if (selected.isEmpty()) I18n.t("None selected") else I18n.t("${selected.size} selected")
+            clearBtn.visibility = if (selected.isNotEmpty()) View.VISIBLE else View.GONE
+            if (loaded) {
+                listView.visibility = if (filteredApps.isEmpty()) View.GONE else View.VISIBLE
+                emptyLabel.visibility = if (filteredApps.isEmpty()) View.VISIBLE else View.GONE
+            }
+            adapter.notifyDataSetChanged()
+        }
+        refreshStatusAndList = ::applyFilter
+        applyFilter()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val item = filteredApps.getOrNull(position) ?: return@setOnItemClickListener
+            if (item.pkg in selected) selected.remove(item.pkg) else selected.add(item.pkg)
+            applyFilter()
+        }
+        searchField.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { applyFilter() }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+
+        var dismissed = false
+        SolCubeDialog.Builder(this).setTitle("Pick games")
+            .setView(box)
+            .setPositiveButton("Done") { _, _ ->
+                val cur = Components.games(this)
+                val kept = cur.filter { it.pkg in selected }
+                val keptPkgs = kept.map { it.pkg }.toSet()
+                val added = allApps.asSequence()
+                    .map { it.pkg }
+                    .filter { it in selected && it !in keptPkgs }
+                    .map { Components.Game(it, 60, 120) }
+                    .toList()
+                val extra = selected
+                    .filter { pkg -> pkg !in keptPkgs && allApps.none { it.pkg == pkg } }
+                    .map { Components.Game(it, 60, 120) }
+                Components.saveGames(this, kept + added + extra)
+                renderGames()
+            }
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener { dismissed = true }
+            .show()
+
+        io.execute {
+            val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val seen = LinkedHashMap<String, GamePickItem>()
+            for (ri in packageManager.queryIntentActivities(launch, 0)) {
+                val ai = ri.activityInfo.applicationInfo
+                val pkg = ai.packageName
+                if (pkg == packageName || pkg in seen) continue
+                @Suppress("DEPRECATION")
+                val isGame = ai.category == android.content.pm.ApplicationInfo.CATEGORY_GAME ||
+                    (ai.flags and android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
+                val isUserApp = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 ||
+                    (ai.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                seen[pkg] = GamePickItem(pkg, appName(pkg), isGame, isUserApp)
+            }
+            for (pkg in initialSelected) {
+                if (pkg !in seen) {
+                    seen[pkg] = GamePickItem(pkg, appName(pkg), isGame = true, isUserApp = true)
+                }
+            }
+            val loadedList = seen.values.sortedWith(
+                compareBy<GamePickItem>({ it.pkg !in initialSelected }, { !it.isGame }, { !it.isUserApp }, { it.label.lowercase() })
+            )
+            main.post {
+                if (dismissed) return@post
+                loaded = true
+                allApps = loadedList
+                loadingLabel.visibility = View.GONE
+                applyFilter()
+            }
+        }
     }
 
     private fun addTempSettings(card: LinearLayout) {
@@ -3483,10 +3774,15 @@ class MainActivity : Activity() {
             .setPositiveButton(I18n.t("Add")) { _, _ ->
                 val picks = missing.filterIndexed { i, _ -> checked[i] }
                 if (picks.isNotEmpty()) {
-                    Routines.addPresets(this, picks)
-                    AppLog.add(this, "Presets added: ${picks.joinToString { it.optString("id") }}")
-                    toast("Added — switch them on when you're ready")
-                    renderRoutineList()
+                    io.execute {
+                        Routines.addPresets(this, picks)
+                        AppLog.add(this, "Presets added: ${picks.joinToString { it.optString("id") }}")
+                        main.post {
+                            if (isFinishing || isDestroyed) return@post
+                            toast("Added — switch them on when you're ready")
+                            renderRoutineList()
+                        }
+                    }
                 }
             }
             .setNegativeButton(I18n.t("Cancel"), null)
@@ -3520,15 +3816,14 @@ class MainActivity : Activity() {
             val on = r.optBoolean("on", true)
             val id = r.optString("id")
             val name = r.optString("name")
-            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            top.addView(label(name, 15f, if (on) p.fg else p.sub, bold = true).apply {
+            val rtTitle = label(name, 15f, if (on) p.fg else p.sub, bold = true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            shortLastRun(id)?.let {
-                top.addView(label(it, 11.5f, p.ok).apply { maxLines = 1 },
-                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = 8.dp })
             }
+            val rtBadge = shortLastRun(id)?.let {
+                label(it, 11.5f, p.ok).apply { maxLines = 1 }
+            }
+            val top = titleWithBadge(rtTitle, rtBadge)
             val rtName: (String) -> String = { id -> all.firstOrNull { it.optString("id") == id }?.optString("name") ?: "?" }
             col.addView(top)
             col.addView(label("${Routines.summary(r, all, ::appName) { GestureStore.name(this, it) }}  →  ${Routines.actionsText(r, ::appName, rtName)}", 12f, p.sub).apply {
@@ -3605,6 +3900,7 @@ class MainActivity : Activity() {
     /** Multi-choice list of user-installed (and optional launcher) apps, loaded off the UI thread. */
     private fun pickMultiApps(title: String, apps: org.json.JSONArray, userOnly: Boolean = true, done: () -> Unit) {
         val selected = (0 until apps.length()).map { apps.getString(it) }.toMutableSet()
+        val initialSelected = selected.toSet()
         val d = resources.displayMetrics.density
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3669,7 +3965,14 @@ class MainActivity : Activity() {
             isVerticalScrollBarEnabled = false
             background = glass(16.dp, level = 1)
             setPadding(4.dp, 6.dp, 4.dp, 6.dp)
+            clipChildren = true
             clipToPadding = false
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, out: android.graphics.Outline) {
+                    out.setRoundRect(0, 0, v.width, v.height, 16.dp.toFloat())
+                }
+            }
+            clipToOutline = true
             setOnTouchListener { v, ev ->
                 if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE) {
                     v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -3776,9 +4079,9 @@ class MainActivity : Activity() {
                 .map { it.packageName }
                 .filter { it != packageName }
                 .toMutableSet()
-            pkgs += selected   // keep picks that have no launcher icon
+            pkgs += initialSelected   // keep picks that have no launcher icon
             val loaded = pkgs.map { it to appName(it) }
-                .sortedWith(compareBy({ it.first !in selected }, { it.second.lowercase() }))
+                .sortedWith(compareBy({ it.first !in initialSelected }, { it.second.lowercase() }))
             main.post {
                 if (dismissed) return@post
                 allApps = loaded
@@ -3958,21 +4261,21 @@ class MainActivity : Activity() {
             row.addView(thumbBox, LinearLayout.LayoutParams(40.dp, 40.dp))
 
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            top.addView(label(name, 15f, if (on) p.fg else p.sub, bold = true).apply {
+            val gestTitle = label(name, 15f, if (on) p.fg else p.sub, bold = true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            }
             val modeBadge = when (fingers) {
                 1 -> "1f"
                 4 -> "4f→1f"
                 else -> "2f"
             }
-            top.addView(label(modeBadge, 11f, p.sub, bold = true, localize = false).apply {
+            val badgeView = label(modeBadge, 11f, p.sub, bold = true, localize = false).apply {
                 gravity = Gravity.CENTER
                 setPadding(6.dp, 1.dp, 6.dp, 1.dp)
                 background = glass(8.dp, level = 2)
-            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = 8.dp })
+            }
+            val top = titleWithBadge(gestTitle, badgeView)
             col.addView(top)
             col.addView(label("$shapeLabel  →  $actDesc", 12f, p.sub).apply {
                 maxLines = 1
@@ -4493,15 +4796,14 @@ class MainActivity : Activity() {
             val apps = Profiles.apps(pr)
             val appText = if (apps.isEmpty()) "(no app)" else apps.joinToString(", ") { appName(it) }
             val actText = Profiles.actionsText(pr, ::appName, rtName)
-            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            top.addView(label(name, 15f, if (on) p.fg else p.sub, bold = true).apply {
+            val profTitle = label(name, 15f, if (on) p.fg else p.sub, bold = true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            if (id == activeId && activeId.isNotEmpty()) {
-                top.addView(label("active", 11.5f, p.ok, bold = true).apply { maxLines = 1 },
-                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = 8.dp })
             }
+            val profBadge = if (id == activeId && activeId.isNotEmpty()) {
+                label("active", 11.5f, p.ok, bold = true).apply { maxLines = 1 }
+            } else null
+            val top = titleWithBadge(profTitle, profBadge)
             col.addView(top)
             col.addView(label(if (actText.isEmpty()) appText else "$appText  →  $actText", 12f, p.sub).apply {
                 maxLines = 1
@@ -4577,6 +4879,7 @@ class MainActivity : Activity() {
             val nets = runCatching { org.json.JSONArray(raw).let { a -> (0 until a.length()).map { a.getString(it) } } }
                 .getOrDefault(emptyList()).sortedBy { it.lowercase() }
             main.post {
+                if (isFinishing || isDestroyed) return@post
                 if (nets.isEmpty()) {
                     promptText("Add Wi-Fi network", "", "Network name (SSID)") { s ->
                         if (s.isNotEmpty()) { target.put(s); onDone() }
@@ -4596,6 +4899,7 @@ class MainActivity : Activity() {
             val devs = runCatching { org.json.JSONArray(raw).let { a -> (0 until a.length()).map { a.getString(it) } } }
                 .getOrDefault(emptyList())
             main.post {
+                if (isFinishing || isDestroyed) return@post
                 val items = devs + "Type device name…"
                 SolCubeDialog.Builder(this).setTitle("Bluetooth device")
                     .setItems(items.toTypedArray()) { _, w ->
@@ -5460,9 +5764,11 @@ class MainActivity : Activity() {
             val ifCard = card()
             ifCard.addView(label("Only if", 14.5f, p.fg, bold = true))
             val days = Routines.days(r).toMutableSet()
-            ifCard.addView(hScroll(*listOf("M", "T", "W", "T", "F", "S", "S").mapIndexed { i, d ->
-                chip(d, (i + 1) in days) {
-                    if (!days.remove(i + 1)) days.add(i + 1)
+            val dayLoc = I18n.current().let { if (it == I18n.LANG_SYSTEM) java.util.Locale.getDefault() else java.util.Locale.forLanguageTag(it) }
+            ifCard.addView(hScroll(*(1..7).map { dow ->
+                val dayLabel = java.time.DayOfWeek.of(dow).getDisplayName(java.time.format.TextStyle.NARROW, dayLoc)
+                chip(dayLabel, dow in days, localize = false) {
+                    if (!days.remove(dow)) days.add(dow)
                     r.put("days", org.json.JSONArray(days.sorted()))
                     rebuild()
                 }.apply { minWidth = 40.dp }
@@ -5904,6 +6210,34 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             addView(titleView)
             addView(badgeView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = 10.dp })
+        }
+    }
+
+    private fun titleWithBadge(titleView: TextView, badgeView: View?, gapPx: Int = 8.dp): LinearLayout {
+        if (badgeView == null) {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(titleView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            }
+        }
+        return object : LinearLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                    val availW = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+                    badgeView.measure(
+                        MeasureSpec.makeMeasureSpec(availW.coerceAtLeast(0), MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                    )
+                    titleView.maxWidth = (availW - badgeView.measuredWidth - gapPx).coerceAtLeast(0)
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(titleView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(badgeView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = gapPx })
         }
     }
 

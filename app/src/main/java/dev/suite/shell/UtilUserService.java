@@ -175,7 +175,7 @@ public class UtilUserService extends ISolCubeService.Stub {
                 return "ok";
             }
             if (cmd.startsWith("ringer ")) {   // ringer normal|vibrate|silent
-                String m = cmd.substring(7).trim().toUpperCase();
+                String m = cmd.substring(7).trim().toUpperCase(java.util.Locale.US);
                 SysSettings.exec("cmd", "audio", "set-ringer-mode", m);
                 L.i("ringer " + m);
                 return "ok";

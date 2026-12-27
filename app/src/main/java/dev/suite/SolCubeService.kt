@@ -277,6 +277,7 @@ object SolCubeHost {
     }
 
     private fun ensureStarted(app: Context) {
+        I18n.init(app)
         appCtx = app
         if (started) return
         started = true

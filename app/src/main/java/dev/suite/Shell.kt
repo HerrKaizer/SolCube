@@ -145,6 +145,9 @@ object Shell {
         bindingSince.remove(k)
         if (!runCatching { b.pingBinder() }.getOrDefault(false)) return
         val s = ISolCubeService.Stub.asInterface(b) ?: return
+        if (k == Kind.STREAM) {
+            runCatching { s.configure(Components.streamConfig(ctx)) }
+        }
         binders[k] = s
         if (cacheInDaemon) {
             runCatching { daemon?.cacheChild(k.suffix, b) }
@@ -168,7 +171,6 @@ object Shell {
             Kind.CTS -> Thread { runCatching { s.configure(Components.ctsConfig(ctx)) } }.start()
             Kind.ROUTINES -> Thread { runCatching { s.configure(Routines.config(ctx)) } }.start()
             Kind.PROFILES -> Thread { runCatching { s.configure(Profiles.config(ctx)) } }.start()
-            Kind.STREAM -> Thread { runCatching { s.configure(Components.streamConfig(ctx)) } }.start()
             Kind.STATUSBAR -> Thread { runCatching { s.configure(Components.statusBarConfig(ctx)) } }.start()
             else -> {}
         }

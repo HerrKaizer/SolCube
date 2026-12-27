@@ -324,7 +324,7 @@ half4 main(float2 fc) {
 /**
  * The gold glow around filled controls lies outside their bounds. Any container that clips its
  * children cuts it off square, so the first time a glowing control draws, its containers (up to
- * the scroll view, which must keep clipping) stop clipping.
+ * the scroll or list view, which must keep clipping) stop clipping.
  */
 object Glow {
     private val done = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
@@ -344,7 +344,7 @@ object Glow {
     fun unclip(v: View) {
         var p = v.parent
         var n = 0
-        while (p is ViewGroup && p !is android.widget.ScrollView && p !is android.widget.HorizontalScrollView && n < 10) {
+        while (p is ViewGroup && p !is android.widget.ScrollView && p !is android.widget.HorizontalScrollView && p !is android.widget.AbsListView && n < 10) {
             // Re-set even when already false: setClipChildren only pushes the flag to the children
             // that exist at the time, so children added later still clip their own drawing.
             p.clipChildren = true

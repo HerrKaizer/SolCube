@@ -24,6 +24,7 @@ class BootReceiver : BroadcastReceiver() {
             app.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
         }.getOrDefault(true)
         if (!unlocked || action == Intent.ACTION_LOCKED_BOOT_COMPLETED) return
+        I18n.init(app)
 
         try { SolCubeService.sync(app) } catch (_: Exception) {}
         val isBoot = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_USER_UNLOCKED

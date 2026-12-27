@@ -22,6 +22,7 @@ import java.util.Iterator;
  */
 final class EmergencyStealth {
     private static final File BACKUP = new File("/data/local/tmp/.solcube_emerg_stealth.json");
+    private static final String UNSET_SENTINEL = "__UNSET__";
     private static final Object LOCK = new Object();
 
     // table, key, suppressedValue
@@ -70,6 +71,8 @@ final class EmergencyStealth {
                         String cur = SysSettings.get(row[0], row[1]);
                         if (cur != null && !cur.isEmpty() && !"null".equals(cur)) {
                             saved.put(row[0] + ":" + row[1], cur);
+                        } else {
+                            saved.put(row[0] + ":" + row[1], UNSET_SENTINEL);
                         }
                     }
                     writeFile(BACKUP, saved.toString());
@@ -112,7 +115,12 @@ final class EmergencyStealth {
                     if (sep > 0) {
                         String table = k.substring(0, sep);
                         String key = k.substring(sep + 1);
-                        if (!val.isEmpty() && !"null".equals(val)) {
+                        if (UNSET_SENTINEL.equals(val)) {
+                            if ("system".equals(table) && "block_notification_sound_vibration".equals(key)) {
+                                SysSettings.put(table, key, "0");
+                            }
+                            SysSettings.exec("settings", "delete", table, key);
+                        } else if (!val.isEmpty() && !"null".equals(val)) {
                             SysSettings.put(table, key, val);
                         }
                     }

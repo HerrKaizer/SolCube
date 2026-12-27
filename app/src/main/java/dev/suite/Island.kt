@@ -46,7 +46,8 @@ object Island {
     private const val TAG = "SolCube"
     private val main = Handler(Looper.getMainLooper())
     private var current: PillView? = null
-    private val pending = ArrayList<Triple<String, Boolean, Boolean>>()   // wait for the current pill to go back in
+    private data class PendingPill(val text: String, val ok: Boolean, val still: Boolean, val onTap: (() -> Unit)?)
+    private val pending = ArrayList<PendingPill>()   // wait for the current pill to go back in
     private var pendingCtx: Context? = null
 
     /** Live geometry in screen pixels, derived per display from WindowMetrics + DisplayCutout. */
@@ -199,7 +200,8 @@ object Island {
         current?.let {
             if (!it.removed) {
                 // going back in: let it finish, then come out fresh (starting mid-way looked broken)
-                if (it.closing) { pending += Triple(text, ok, still); pendingCtx = ctx.applicationContext; return }
+                if (it.closing) { pending += PendingPill(text, ok, still, onTap); pendingCtx = ctx.applicationContext; return }
+                if (onTap != null && !it.hasTap) { pending += PendingPill(text, ok, still, onTap); pendingCtx = ctx.applicationContext; it.close(); return }
                 it.replace(text, ok, still); return
             }
         }
@@ -271,7 +273,7 @@ object Island {
             val ps = pending.toList(); val pc = pendingCtx
             pending.clear(); pendingCtx = null
             // the first comes out, the rest queue up on it
-            if (pc != null) ps.forEach { p -> show(pc, p.first, p.second, p.third) }
+            if (pc != null) ps.forEach { p -> show(pc, p.text, p.ok, p.still, onTap = p.onTap) }
         }
         try { wm.addView(view, lp); current = view } catch (e: Exception) { Log.w(TAG, "island", e) }
     }
@@ -295,6 +297,7 @@ object Island {
         private val onGeoChanged: (PillView, Geo) -> Unit,
         private val onGone: (View) -> Unit,
     ) : View(ctx) {
+        val hasTap: Boolean get() = onTap != null
         private class LandPill(
             val text: String,
             val ok: Boolean,
