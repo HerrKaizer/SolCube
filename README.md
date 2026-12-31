@@ -1,34 +1,37 @@
 ﻿<div align="center">
 
 <a href="https://github.com/HerrKaizer/SolCube/releases/latest">
-  <img src="icon/solcube-squircle.png" width="128" height="128" alt="SolCube icon" />
+  <img src="icon/solcube-squircle.png" width="136" height="136" alt="SolCube icon" />
 </a>
 
-# SolCube
+<h1>SolCube</h1>
 
-**An all-in-one toolkit for vivo and iQOO phones.**
+<p><strong>An all-in-one toolkit for vivo and iQOO phones.</strong></p>
 
-Instant Circle to Search, frame generation, super resolution, gestures, routines, and more — in one app.<br />
-No root. No computer. No other apps to install.
+<p>
+  Instant Circle to Search, frame generation, super resolution, gestures, routines, and more — in one app.<br />
+  <sub>No root &nbsp;·&nbsp; No computer &nbsp;·&nbsp; No other apps to install</sub>
+</p>
 
 <p>
   <a href="https://github.com/HerrKaizer/SolCube/releases/latest">
     <img src="https://img.shields.io/github/v/release/HerrKaizer/SolCube?style=flat&label=Release&color=E2A43B&labelColor=18181B" alt="Latest Release" />
   </a>
   <a href="https://github.com/HerrKaizer/SolCube/releases">
-    <img src="https://img.shields.io/github/downloads/HerrKaizer/SolCube/total?style=flat&label=Downloads&color=2EA043&labelColor=18181B" alt="Total Downloads" />
+    <img src="https://img.shields.io/github/downloads/HerrKaizer/SolCube/total?style=flat&label=Downloads&color=27272A&labelColor=18181B" alt="Total Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/Android-13%2B-3DDC84?style=flat&logo=android&logoColor=3DDC84&labelColor=18181B" alt="Android 13+" />
-  <img src="https://img.shields.io/badge/OriginOS-vivo%20%2F%20iQOO-415FFF?style=flat&labelColor=18181B" alt="OriginOS — vivo / iQOO" />
-  <img src="https://img.shields.io/badge/Languages-10-6E7681?style=flat&labelColor=18181B" alt="10 Languages" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-52525B?style=flat&labelColor=18181B" alt="License: All Rights Reserved" />
-  </a>
+  <img src="https://img.shields.io/badge/OriginOS-CN%20%26%20Global-415FFF?style=flat&labelColor=18181B" alt="OriginOS — CN & Global" />
+  <img src="https://img.shields.io/badge/Android-13%2B-27272A?style=flat&logo=android&logoColor=3DDC84&labelColor=18181B" alt="Android 13+" />
+  <img src="https://img.shields.io/badge/Languages-10-27272A?style=flat&labelColor=18181B" alt="10 Languages" />
 </p>
 
 <p>
   <a href="https://github.com/HerrKaizer/SolCube/releases/latest">
     <img src="https://img.shields.io/badge/Download-SolCube.apk-E2A43B?style=for-the-badge&logo=android&logoColor=E2A43B&labelColor=18181B" alt="Download SolCube.apk" />
+  </a>
+  &nbsp;
+  <a href="#install">
+    <img src="https://img.shields.io/badge/1--Minute-Setup%20Guide-27272A?style=for-the-badge&labelColor=18181B" alt="1-Minute Setup Guide" />
   </a>
 </p>
 
@@ -42,6 +45,23 @@ No root. No computer. No other apps to install.
   <a href="PRIVACY.md">Privacy</a>
 </p>
 
+</div>
+
+<p align="center">
+  <img src="docs/preview/cts.webp" width="23%" alt="Circle to Search — two fingers, anywhere" />&nbsp;
+  <img src="docs/preview/game-boost.webp" width="23%" alt="Game Boost — 60 to 120 FPS frame interpolation and live temperature pill" />&nbsp;
+  <img src="docs/preview/play-together.webp" width="23%" alt="Play together — multiple apps playing sound at once" />&nbsp;
+  <img src="docs/preview/gestures.webp" width="23%" alt="Gestures and Routines — draw an M to start music" />
+</p>
+
+<div align="center">
+<details>
+<summary><strong>▶ Watch the 1-minute promo video</strong></summary>
+<br />
+
+https://github.com/user-attachments/assets/f1ac4df2-560e-440a-86f5-b98647733c87
+
+</details>
 </div>
 
 > [!NOTE]
