@@ -1,12 +1,51 @@
-﻿# SolCube
+﻿<div align="center">
 
-**An all-in-one toolkit for vivo and iQOO phones.** Instant Circle to Search, gestures, frame generation for games, routines and more, in one app.
+<a href="https://github.com/HerrKaizer/SolCube/releases/latest">
+  <img src="icon/solcube-squircle.png" width="128" height="128" alt="SolCube icon" />
+</a>
 
+# SolCube
+
+**An all-in-one toolkit for vivo and iQOO phones.**
+
+Instant Circle to Search, frame generation, super resolution, gestures, routines, and more — in one app.<br />
 No root. No computer. No other apps to install.
 
-**[⬇ Download the latest version](https://github.com/HerrKaizer/SolCube/releases/latest)** (file: `SolCube.apk`)
+<p>
+  <a href="https://github.com/HerrKaizer/SolCube/releases/latest">
+    <img src="https://img.shields.io/github/v/release/HerrKaizer/SolCube?style=flat&label=Release&color=E2A43B&labelColor=18181B" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/HerrKaizer/SolCube/releases">
+    <img src="https://img.shields.io/github/downloads/HerrKaizer/SolCube/total?style=flat&label=Downloads&color=2EA043&labelColor=18181B" alt="Total Downloads" />
+  </a>
+  <img src="https://img.shields.io/badge/Android-13%2B-3DDC84?style=flat&logo=android&logoColor=3DDC84&labelColor=18181B" alt="Android 13+" />
+  <img src="https://img.shields.io/badge/OriginOS-vivo%20%2F%20iQOO-415FFF?style=flat&labelColor=18181B" alt="OriginOS — vivo / iQOO" />
+  <img src="https://img.shields.io/badge/Languages-10-6E7681?style=flat&labelColor=18181B" alt="10 Languages" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-52525B?style=flat&labelColor=18181B" alt="License: All Rights Reserved" />
+  </a>
+</p>
 
-> Made and tested on a vivo X300 Ultra with OriginOS 7. Other vivo and iQOO phones on OriginOS should work, but some features may not.
+<p>
+  <a href="https://github.com/HerrKaizer/SolCube/releases/latest">
+    <img src="https://img.shields.io/badge/Download-SolCube.apk-E2A43B?style=for-the-badge&logo=android&logoColor=E2A43B&labelColor=18181B" alt="Download SolCube.apk" />
+  </a>
+</p>
+
+<p>
+  <a href="#what-solcube-can-do">Features</a> &nbsp;·&nbsp;
+  <a href="#what-you-need">Requirements</a> &nbsp;·&nbsp;
+  <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="#questions">FAQ</a> &nbsp;·&nbsp;
+  <a href="#for-techies">How it works</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
+  <a href="PRIVACY.md">Privacy</a>
+</p>
+
+</div>
+
+> [!NOTE]
+> Made and tested on a **vivo X300 Ultra** with **OriginOS 7**. Other vivo and iQOO phones on OriginOS should work, but some features may not.
 
 ## What SolCube can do
 
